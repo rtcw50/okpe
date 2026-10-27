@@ -1,0 +1,444 @@
+# OKPE2 Architecture
+### Designed with input from Gemini 3.8 Flash and Gemini 4 Argon
+
+# Introduction
+
+okpe2 is an experimental hardware design of a generic serial protocol engine (PE). That is, we're designing an ASIC or a module that can be 
+an SPI, I2C, CAN, or other serial peripheral by means of a programmable engine. Initially, we're targeting a device with 8 GPIO pins. The engine
+will consist of one independent generator, but is architected such that
+additional GPIO pins and protocol engines could be added in the future. 
+
+
+A goal is to be small: 1K to 2K gates, excluding memory.
+
+# Architecture Overview
+
+My very first prompt to the Gemini 3.8 Flash LLM was this:
+
+```
+"The 'program' is a description of signals in 'print on change' format. That is, the 'program' would describe the change in the signal over time... For example, if I invent a protocol where the preamble is 20 'ones' followed by 2 'zeros' followed by 10 'ones' and then a payload packet of 10 bytes..."
+```
+
+The LLM came up with 3 possible architectures which would not 
+violate the Raspberry Pi's PIO design patents. The first, architecture
+A, is a packet/frame descriptor sequence/state engine. The second, architecture B, is a tiny deterministic RISC CPU. Thirdly, architecture C, is along the lines of timer/shifter engine to generate pulses.
+
+We've chosen Architecture A (okpe2) since its long-lived provenance make it
+resistant to patent challenges. It can be implemented in 800-1200 gates,
+and is perfect for state driven protocols such as JTAG and I2C.
+
+The architecture consists of 16-bit configuration words and 16-bit segment descriptors. Configuration and segment descriptors live in 
+byte addressable memory and live in the host's address space, making
+TX/RX FIFO transfers transparent to and from the host and engine.
+
+We retain the first 3 preamble configuration settings from the original
+okpe design.
+
+## Configuration Words
+|RAM Word          |Name            |Content                                              |
+|------------------|----------------|-----------------------------------------------------|
+|0x00                |CFG_CLK         |[15:8] Integer prescaler, [7:0] Fractional prescaler |
+|0x01              |CFG_PINS        |Configure GPIO as input, output or open drain        |
+|0x02              |CFG_PINMUX      |Pin routing word (as defined above)                  |
+|0x03              |RESERVED      |Reserved for future use |
+|0x04              |First Segment Descriptor|Execution starts here at PC=4                       |
+|…                   |Segment Descriptor       |              |
+
+## Memory Map
+
+The configuration words (preamble), segment descriptors, and 
+TX,RX FIFOs share a single memory-mapped byte-addressable block. 
+
+| Byte Address | 16-bit Word Addr | Region Name | Description |
+| :--- | :--- | :--- | :--- |
+| 0x00 .. 0x07 | Word 0x00 .. 0x03 | Config Preamble | 4-word hardware configuration (CFG_CLK, CFG_PINS, CFG_PINMUX, RESERVED) |
+| 0x08 .. 0x3F | Word 0x04 .. 0x1F | Segment Descriptors | Up to 28 executable 16-bit Segment Descriptors (SEG_PC = 4..31) |
+| 0x40 .. 0x5F | (Byte/Word R/W) | TX_BUF (32 Bytes) | Transmit byte buffer indexed by TX_PTR[4:0] (0..31) |
+| 0x60 .. 0x7F | (Byte/Word R/W) | RX_BUF (32 Bytes) | Receive byte buffer indexed by RX_PTR[4:0] (0..31) |
+
+## Segment Descriptors
+
+1. CONST_SEG (Constant / Preamble Segment): Drive VAL (0, 1, or Hi-Z) onto selected pins and run for N clock ticks.
+
+2. DATA_SEG (Payload Transfer Segment): Transfer N bits between the TX/RX buffer and the pins at W width (1, 2, or 4 lanes)
+A 10-byte payload (80 bits) is a single descriptor word (DATA_SEG
+dir=TX, width=1, bits=80). The hardware Serializer/Deserializer automatically shifts all 80 bits, seamlessly pulling bytes from the buffer every 8 bits.
+
+3. WAIT_SEG (Sync / Handshake Segment): Hold bus state until Pin[idx] == Level (or timeout). Used for I2C ACK/clock-stretching or UART start-bit detection.
+
+4. CTRL_SEG (Frame Control/GPIO): The CTRL_SEG handles sequencing, frame loops, and host notification.  The CTRL_SEG can repeat a group of
+descriptors N times, jump to an arbitrary descriptor or drive an arbitrary auxiliary GPIO pin.
+
+
+
+
+## Configuration Definition
+### CFG_PINMUX Definition
+
+The PINMUX configuration determines the routing of the serial data pins, SCK (serial clock), and
+CS_N (chip select) to the GPIO pins. SCK and CS_N can be assigned to any pin not used by the 
+data pins. There are a maximum of 4 data pins, DATA0..3, which may be assigned to meet the 
+protocols' data pin requirements. For example, SPI can use DATA0,DATA1 for MOSI,MISO. 
+DATA0, DATA1, DATA2, and DATA3 must be adjacent, if used. In cases where there is a conflict
+between SCK, CS_N and DATA pins, the SCK and CS_N assignment takes precedence. The software
+should take care not to conflict DATA and SCK,CS_N signals.
+
+This means all signal routings fit easily into one single 16-bit configuration word:
+
+Bits:
+
+| Reserved | CS_N  | SCLK | Reserved | CPOL | CPHA |DATA0 Base | DIR |
+|----------|-------|------|----------|------|----- |---|-----|
+| 15 14 13 | 12 11 10 | 9 8 7 | 6 |5 |4 | 3 2 1 | 0 |
+
+
+   * CS_N (3 bits): Physical GPIO index (0…7) for Chip Select.
+   * SCLK (3 bits): Physical GPIO index (0…7) for Clock.
+   * CPOL (1 bit): 
+      * 0: SCLK idles low (0), pulses High (1) during each active tick (SPI mode 0/1)
+      * 1: SCLK idles high (1), pulses Low (0) during each active (SPI mode 2/3, I2C idle high)
+   * CPHA (1 bit):
+      * 0: Data is driven before the leading clock edge and sampled on the leading edge (SPI mode 0/2)
+      * 1: Data is driven on the leading clock edge and sampled on the trailing edge (SPI mode 1/3)
+   * DATA0 (3 bits): Physical GPIO index (0…7) for Data Lane 0.
+   * DIR (1 bit): Shift direction (0=LSB first, 1=MSB first).
+
+Example: A 4 data pin protocol with DATA0 starting at GPIO4, SCK at GPIO0, CS_N at GPIO1, LSB data.
+PINMUX value: 0b000 001 000 000 100 0 => 0x0408
+
+
+### CFG_CLK Definition
+
+Bits: 
+
+|[Integer prescaler]|  [ Fractional prescaler] |
+|-------------------|--------------------------|
+|15 14 13 12 11 10 9 8 | 7 6 5 4 3 2 1 0 | 
+
+CFG_CLK is used to generate the protocol engine's execution step rate (engine
+tick). An integer prescaler is held in bits 15:8 and a fractional prescaler 
+in bits 7:0.  The exact values in each field depends on the system clock 
+frequency supplied to the PE. 
+
+A protocol's SCLK rate is generated by the PE's clock configuration. 
+One baud "tick" is generated by the hardware clock generator and consists of a full SCLK period (rising and falling edge). This baud
+rate or SCLK period is calcuated from the integer and fractional
+prescaler values.
+
+An example clarifies the prescaler to generate the protocol clock frequency. Given a 20Mhz
+system clock, generate a 115200 Hz baud rate frequency. 20Mhz/115200 =~ 173.61. So we need
+an average divide ratio of 173.61. First set the integer prescaler to 0xAD (173). Now we need
+to represent .61 on the fractional side. .61 x 256 = 156.16 which is rounded to 156 (0x9C).
+
+You cannot divide a physical digital clock by 173.61 directly—clocks are discrete events; you can only delay by 173 whole cycles or 174 whole cycles.
+
+The Solution: Time-Averaging
+To get an average of 173.61, the hardware mostly counts to 173, but occasionally counts to 174 to make up the missing fraction:
+
+61% of the time, the counter counts to 174.
+39% of the time, the counter counts to 173.
+Average Period=(0.61×174)+(0.39×173)=173.61 cycles
+
+How the Hardware Does This Automatically
+The fractional register holds 156 (which is 0.61×256).
+
+Every time the engine emits a tick:
+
+An 8-bit accumulator adds 156 to itself: acc = acc+156.
+Because the accumulator is only 8 bits wide (max value 255), adding 156 causes it to overflow (carry) about 61% of the time.
+If it does not overflow, the integer counter counts to 173.
+If it does overflow (carry = 1), the integer counter counts to 173+1=174.
+Result: Every baud tick is either 173 or 174 cycles apart, delivering the exact average baud rate of 115,200 over time with zero software intervention.
+
+### CFG_PINS Definition
+
+CFG_PINMUX determines the routing of signals to GPIO pins. CFG_PINS determines the physical 
+drive state of the GPIO pins. GPIOs may be configured as input, output, or open-drain pins.
+
+Bits: 
+
+|Pin 7| Pin 6| Pin 5| Pin 4| Pin 3| Pin 2| Pin 1| Pin 0 |
+|-------|-------|-------|-------|-------|-------|-------|-------|
+| 15 14 | 13 12 | 11 10 |  9  8 |  7  6 |  5  4 |  3  2 |  1  0 |
+
+
+The Encoding Behavior
+
+|Bits [1:0]	|Mode	   |Pad Driver Behavior (OE / Transistors)	|Typical Use Case |
+|-----------|--------|--------------------------------------------|-----------------|
+|00	|Input (High-Z)	|Output buffer completely disabled. Input line active.	|Standard inputs, MISO, RX lines|
+|01	|Output Push-Pull	|Actively drives both logic 0 (NMOS) and logic 1 (PMOS).	|High-speed clocks (SCK), MOSI, CS|
+|10	|Open-Drain	      |Drives 0 actively; releases to High-Z for 1 (relies on pull-up).|	I2C (SDA/SCL), 1-Wire|
+|11	|Reserved	|(Unused for now, or internal pull-up enabled)	|Future expansion |
+
+Pins may be configured as inputs, driven outputs, or essentially bi-directional open-drain pin
+with internal pull-ups. Open-drain outputs driven to 0 force a 0 onto the pin and driven to 1
+allow the pull-up to reach the 1 value as the pin pad remains in Hi-Z state.
+
+
+## Internal Registers
+
+* TX_SR (8 bits): Byte-stream transmit shift register (loaded from TX_BUF[TX_PTR]).
+* RX_SR (8 bits): Byte-stream receive shift register (flushed to RX_BUF[RX_PTR]).
+* TX_PTR / RX_PTR (5 bits each): Byte indices (0..31) into the memory-mapped TX and RX buffers.
+* SEG_PC (5 bits): Segment Descriptor pointer (0..31, corresponding to Words 0x00..0x1F).
+* TICK_CNT (7 bits): Active segment tick counter (0..127).
+* BIT_CNT (3 bits): Modulo-8 sub-byte bit counter (0..7) for DATA_SEG.
+* LOOP_CNT (4 bits): Iteration counter (0..15) for JMP_CNT.
+
+
+
+## Segment Descriptor Definition
+
+### CONST_SEG
+In a waveform/segment engine, CONST_SEG defines a static signal state held for a specified number of bit-periods (1 to N ticks). It is used for:
+
+   * Preambles & Sync Words: e.g., your original example of 20 "ones", followed by 2 "zeros", followed by 10 "ones".
+   
+   * Framing Bits: UART Start bit (0 for 1 tick), Stop bits (1 for 1 or 2 ticks), I2C START/STOP setup/hold states, or JTAG TMS state sequences (like holding TMS=1 for 5 ticks to reset the TAP).
+
+   * Chip Select Setup / Hold / Idle: Asserting CS_N = 0 before data begins, or holding CS_N = 1 between frames.
+
+   * Dummy Clocks / Bus Turnaround: Running SCLK for N cycles while holding data pins in High-Z (DIR = 0), such as the 8 dummy clock cycles required in QSPI Fast Read before the flash chip starts driving data back.
+
+
+| [15:14] | [13] | [12] | [11] | [10:7] | [6:0] |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| SEG_TYPE | CS_VAL | CLK_EN | OE | PIN_VAL[3:0] | TICKS |
+| 00 (2b) | 1b | 1b | 1b | 4b (DATA3..0) |  7b(1..128 ticks) |
+
+1. SEG_TYPE ([15:14] = 00):
+
+   * Identifies this word as a Constant Waveform Segment (CONST_SEG).
+
+2. CS_VAL ([13]):
+
+   * The logic level driven onto the assigned CS_N pin during this entire segment (0 = Active/Low, 1 = Inactive/High).
+   * Because it's part of the segment state, CS_N naturally stays low across multiple segments without you having to think about it.
+
+3. CLK_EN ([12]):
+
+   * 0 = Clock Idle: SCLK stays parked at its configured idle polarity (CPOL). Used for asynchronous protocols (UART start/stop bits), CS setup/hold delays, or I2C start/stop conditions.
+   * 1 = Clock Active: The hardware clock generator automatically toggles SCLK once per tick for the duration of this segment!
+      * Why this is awesome: If you want to send 20 clocked "ones" (or 5 clocked TMS=1 ticks for JTAG, or 8 dummy SCLK cycles for QSPI), you just set CLK_EN = 1 and TICKS = 20. One 16-bit word generates all 20 clock cycles automatically!
+
+4. OE (Output Enable for DATA pins, [11]):
+
+   * 1 = Drive DATA pins with PIN_VAL during this segment.
+   * 0 = Tri-state (Hi-Z) DATA pins during this segment.
+   * Why this is awesome: In QSPI or half-duplex protocols, when switching from transmitting a command to receiving data, there is usually a "dummy clock" turnaround phase where the master stops driving the data pins (OE = 0) while still pulsing SCLK (CLK_EN = 1) for 4 or 8 cycles. Setting OE = 0, CLK_EN = 1 handles bus turnaround and dummy clocks in a single descriptor!
+
+5. PIN_VAL ([10:7]):
+
+   * The constant value driven onto the DATA pins when OE = 1.
+   * 4-bit PIN_VAL [10:7]
+      * PIN_VAL directly sets all 4 data lanes (DATA[3:0])TICKS counts 1 to 128 ticks (encoded as TICKS + 1, so 0 = 1 tick, 127 = 128 ticks).
+
+6. TICKS (7 bits):
+
+   * How many baud/bit clock periods this segment lasts before the hardware advances to the next descriptor word (TICKS + 1 cycles, since a 0-tick segment is meaningless).
+   
+   * TICKS counts 1 to 128 ticks (encoded as TICKS + 1, so 0 = 1 tick, 127 = 128 ticks).
+
+### Example Usage
+
+```
+"20 ones, followed by 2 zeros, followed by 10 ones (clocked continuously)"
+
+ Descriptor 0: Drive 1 on DATA0, CS=0, Clock ON, for 20 ticks
+CONST_SEG  CS=0  CLK=ON   OE=1  VAL=1  TICKS=20
+
+; Descriptor 1: Drive 0 on DATA0, CS=0, Clock ON, for 2 ticks
+CONST_SEG  CS=0  CLK=ON   OE=1  VAL=0  TICKS=2
+
+; Descriptor 2: Drive 1 on DATA0, CS=0, Clock ON, for 10 ticks
+CONST_SEG  CS=0  CLK=ON   OE=1  VAL=1  TICKS=10
+```
+
+```
+QSPI Flash Read Turnaround (8 Dummy Clocks in Hi-Z)
+
+; Release DATA[3:0] to Hi-Z (OE=0), keep CS=0, pulse SCLK for 8 ticks
+CONST_SEG  CS=0  CLK=ON   OE=0  VAL=0  TICKS=8
+```
+
+```
+Scenario 3: UART Start Bit & Stop Bit (No Clock)
+
+; Start bit: Drive 0 on DATA0, Clock OFF, for 1 baud tick
+CONST_SEG  CS=1  CLK=OFF  OE=1  VAL=0  TICKS=1
+
+; (DATA_SEG 8 bits goes here)
+
+; Stop bit: Drive 1 on DATA0, Clock OFF, for 1 baud tick
+CONST_SEG  CS=1  CLK=OFF  OE=1  VAL=1  TICKS=1
+```
+
+### DATA_SEG
+
+DATA_SEG is the workhorse that streams payload bits between the TX/RX
+shift registers (and FIFOs) and the DATA[3:0] pins.
+When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (SerDes) takes over for TICKS clock cycles.
+
+
+   * On each tick, it shifts 1, 2, or 4 bits out of the TX shifter (TX_SR), or samples 1, 2, or 4 bits into the RX shifter (RX_SR)—or both simultaneously (for full-duplex protocols like standard 4-wire SPI or JTAG!).
+
+   * FIFOs are byte-oriented streams, meaning the TX shifter and RX shifter send/receive bytes from/to the FIFO. The transfer for 8-bit
+   bytes is natural. For bit widths greater than 8 bits, the shifters
+   automatically load the next needed data from the 8-bit wide FIFOs.
+
+| [15:14] | [13] | [12] | [11:10] | [9:8] | [7] | [6:0] |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| SEG_TYPE | CS_VAL | CLK_EN | DIR_MODE | LANES | RX_PIN | TICKS |
+| 01 (2b) | 1b | 1b | 2b (RX, TX, TXRX) | 2b (1, 2, 4) | 1b (DATA0/1) or (DATA01/23) | 7b (1…128 ticks) |
+
+1. SEG_TYPE ([15:14] = 01):
+
+   * Identifies this word as a Data Payload Segment (DATA_SEG).
+
+2. CS_VAL ([13]):
+
+   * Identical position to CONST_SEG! Drives CS_N (0 or 1) during the data transfer.
+3. CLK_EN ([12]):
+
+   * Identical position to CONST_SEG!
+   * 1 = Synchronous transfer (SCLK toggles automatically on every tick—SPI, QSPI, I2C data byte, JTAG).
+   * 0 = Asynchronous transfer (SCLK stays idle while bits shift at the baud rate—UART TX/RX!).
+
+4. DIR_MODE ([11:10]):
+
+   * Controls the direction of the transfer and the output drivers (OE):
+      * 00 = RX Only: DATA pins are inputs (OE = 0); sample pins into RX_SR on every tick. (e.g., UART RX, I2C Read byte, QSPI Read payload).
+      * 01 = TX Only: DATA pins are outputs (OE = 1); shift TX_SR out to pins on every tick. Do not sample into RX_SR. (e.g., UART TX, SPI write-only command/address, QSPI Write).
+      * 10 = Full-Duplex TX + RX: Drive TX data out on DATA0 (MOSI) while simultaneously sampling RX data in on RX_PIN (DATA0 or DATA1/MISO). (e.g., Standard 4-wire SPI full-duplex transfer!).
+      * 11 = TX with Constant Auxiliary Pin (JTAG mode): Shift TX_SR out on DATA0 (TDI), sample DATA1 (TDO) into RX_SR, while holding DATA2 (TMS) low (0).
+
+5. LANES ([9:8]):
+
+   * How many data pins are shifted in parallel on each tick:
+      * 00 = 1-bit serial (DATA0 for TX; DATA0 or DATA1 for RX).
+      * 01 = 2-bit Dual (DATA[1:0]).
+      * 10 = 4-bit Quad (DATA[3:0]).
+      * (And because TICKS is the number of clock ticks, a DATA_SEG with LANES = Quad and TICKS = 64 transfers 64×4=256 bits=32 bytes in a single descriptor!)
+
+6. RX_PIN ([7]):
+
+   * Solves the exact issue we ran into earlier with half-duplex vs. full-duplex 1-bit protocols!
+   * When LANES = 1-bit:
+      * 0 = Sample RX data from DATA0 (Half-duplex 1-wire: I2C SDA, 3-wire SPI, 1-Wire).
+      * 1 = Sample RX data from DATA1 (Full-duplex 2-wire: Standard SPI where DATA0 = MOSI and DATA1 = MISO, or UART where DATA0 = TX and DATA1 = RX).
+   * When LANES = 2 (2 bits shifted per clock tick):
+
+      * 0 (Half-Duplex Dual SPI / Dual I/O):
+         * TX (DATA[1:0]): Shifts 2 bits out per tick onto DATA1 and DATA0.
+         * RX (DATA[1:0]): Samples 2 bits in per tick from the same pins (DATA1 and DATA0).
+         * Use Case: Standard Dual SPI (DSPI) flash memories, which use IO0 and IO1 bi-directionally.
+      * 1 (Full-Duplex Dual Lane — 2 Out, 2 In!):
+
+         * TX (DATA[1:0]): Shifts 2 bits out per tick onto DATA1 and DATA0.
+         * RX (DATA[3:2]): Simultaneously samples 2 bits in per tick from DATA3 and DATA2!
+
+| LANES | RX_PIN | TX Pins Used (TX / TXRX) | RX Pins Sampled (RX / TXRX) | Typical Use Case |
+| :--- | :--- | :--- | :--- | :--- |
+| 1-bit (00) | 0 | DATA0 | DATA0 | Half-duplex: I2C (SDA), 3-wire SPI, 1-Wire |
+| 1-bit (00) | 1 | DATA0 | DATA1 | Full-duplex: 4-wire SPI (MOSI/MISO), UART (TX/RX), JTAG (TDI/TDO) |
+| 2-bit (01) | 0 | DATA[1:0] | DATA[1:0] | Half-duplex: Dual SPI (IO1:IO0) |
+| 2-bit (01) | 1 | DATA[1:0] | DATA[3:2] | Full-duplex Dual-Lane SPI / Dual-Channel ADC/DAC / I+Q Link |
+| 4-bit (10) | X | DATA[3:0] | DATA[3:0] | Half-duplex: Quad SPI (IO3:IO0), SDIO 4-bit |
+
+7. TICKS ([6:0]):
+
+   * Identical position to CONST_SEG ([6:0])! Specifies 1 to 128 clock ticks (TICKS + 1).
+   * Hardware bonus: Because CS_VAL ([13]), CLK_EN ([12]), and TICKS ([6:0]) are in the exact same bit positions in both CONST_SEG and DATA_SEG, the hardware decoder needs almost zero multiplexing logic!
+
+### 8-bit Serialize Deserialize Operation
+
+   * Internal 3-bit Bit Counter (BIT_CNT[2:0]):
+
+   * At the start of DATA_SEG:
+      * If TX is enabled, TX_SR[7:0] automatically loads 1 byte from TX_FIFO (stalling at the start of the segment if TX_FIFO is empty), and BIT_CNT resets to 0.
+      * If RX is enabled, RX_SR[7:0] clears to 0x00.
+   * On every tick (0 to TICKS):
+      * Shifts 1, 2, or 4 bits (LANES) and increments BIT_CNT by 1, 2, or 4.
+      * Mid-Segment Byte Boundary (BIT_CNT wraps past 7):
+         * If RX is enabled: RX_SR automatically pushes its full byte to RX_FIFO.
+         * If TX is enabled (and more ticks remain in this segment): TX_SR automatically pulls the next byte from TX_FIFO on the fly!
+
+   * End of DATA_SEG (when TICKS completes):
+      * If BIT_CNT != 0 (meaning a partial byte like 5 bits was shifted) and RX is enabled, RX_SR automatically pushes the partial byte to RX_FIFO!
+
+### WAIT_SEG
+
+Used when the protocol must wait for an external device to drive a pin to a specific state before continuing:
+
+   * UART RX: Wait for Start bit (DATA1 == 0) with CLK_EN = 0.
+   * I2C Clock Stretching: Wait for slave to release SCL high (SCLK == 1).
+   * SPI Ready / Busy Pin: Wait for an external BUSY or DRDY pin (any GPIO[7:0]) to go low/high before clocking data.
+
+WAIT_SEG shares the exact same top bits ([15:12]) as CONST_SEG and DATA_SEG:
+
+| [15:14] | [13] | [12] | [11] | [10] | [9:7] | [6:0] |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| SEG_TYPE | CS_VAL | CLK_EN | OE | POL | PIN_IDX | TIMEOUT (or Reserved) |
+| 10 (2b) | 1b | 1b | 1b | 1b (0 or 1) | 3b (GPIO 0..7) | 7b (0 = wait forever, or 1…127 max ticks) |
+
+   * CS_VAL ([13]): Maintains CS_N state while waiting.
+   * CLK_EN ([12]): Usually 0 (hold clock idle while waiting), or 1 if polling synchronous clocks.
+   * OE ([11]): 0 = Release DATA pins to High-Z while waiting; 1 = Keep holding previous DATA pin levels while waiting.
+   * POL ([10]): Target pin level to wait for (0 or 1).
+   * PIN_IDX ([9:7]): Physical GPIO[7:0] pin to monitor.
+   * TIMEOUT ([6:0]): 0 = Wait indefinitely until GPIO[PIN_IDX] == POL. Non-zero = Maximum ticks to wait before advancing anyway (prevents bus lockups!).
+
+### CTRL_SEG
+
+The CTRL_SEG handles sequencing, frame loops, and host notification.
+The CTRL_SEG can repeat a group of descriptors N times, jump to an arbitrary 
+descriptor or drive an arbitrary auxiliary GPIO pin.
+
+
+CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
+|[15:14] |	[13:12] |	[11] |	[10] | [9] |[8:5] |	[4:0] |
+|---|---|---|---|---|---|---|
+| SEG_TYPE |	CTRL_OP |	NOTIFY |	RST_TX_PTR |	RST_RX_PTR | COUNT | TARGET_ADDR |
+| 11 (2b) |	2b	| 1b | 1b | 1b| 4b	|5b  |
+
+
+   * DONE [RST_TX] [RST_RX] → CTRL_OP=00, NOTIFY=1 (Halts and pulses pe_done)
+   * HALT [RST_TX] [RST_RX] → CTRL_OP=00, NOTIFY=0 (Halts silently)
+      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0.
+   * JMP_AL <target_addr> [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=01
+      * Jumps to <target_addr>, NOTIFY activates if set.
+      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0.
+   * JMP_CNT <count>, <target_addr> [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=10
+      * <count> is encoded as <count> + 1 (so 0000 = 1 = 2 passes total and 1111 = 16 = 17 passes total)
+      * Jump to <target_addr> <count> times. NOTIFY activates after
+      final loop
+      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0. Active for each
+      iteration
+
+CTRL_OP = GPIO_WR(11)
+|[15:14] |	[13:12] | [11] | [10] |	[9:7]| [6:0] |
+|---|---|---|---|---|---|
+| SEG_TYPE |	CTRL_OP | OE |	PINVAL |	PINIDX | TICKS |
+| 11 (2b) |	2b	| 1b | 1b | 3b	|7b  |
+
+
+   * Directly sets or clears any physical GPIO[7:0] pin (for auxiliary chip selects, reset lines, or DCX pins on displays) without touching the DATA_SEG SerDes!
+
+## Macro Programming Language
+
+TBD.
+
+### Configuration Header
+
+TBD.
+
+### Waveform Definition
+
+TBD.
+
+
+## Example Programs
+
+TBD.
+
