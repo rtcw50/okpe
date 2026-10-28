@@ -34,6 +34,112 @@ TX/RX FIFO transfers transparent to and from the host and engine.
 We retain the first 3 preamble configuration settings from the original
 okpe design.
 
+Below we describe the operation of the protocol engine.
+
+## Execution State Machine
+A host controller determines when the protocol engine begins. Prior
+to starting the PE, the PE's memory mapped configuration and 
+segment descriptors are loaded into memory. The PE consists of a 4-state FSM. A control signal write
+initiates the PE's operation into IDLE state. 
+
+### IDLE State 
+
+```
+                  Host writes GO=1
+                         │
+                         ▼
+                    ┌─────────┐
+                    │  IDLE   │◀───────────────────┐
+                    └────┬────┘                    │
+                         │ (First run / Reset)     │
+                         ▼                         │
+                    ┌─────────┐                    │
+                    │  BOOT   │ (Loads 4 Preamble  │
+                    └────┬────┘  Words 0x00..0x03) │
+                         │                         │ CTRL_SEG (HALT)
+                         ▼                         │
+              ┌────▶┌───────────┐                  │
+              │     │ FETCH_SEG │──────────────────┘
+              │     └─────┬─────┘
+              │           │ (1 Clock Cycle: Latches RAM[SEG_PC] into CUR_SEG)
+              │           ▼
+              │     ┌───────────┐
+              └─────│  RUN_SEG  │ (Runs for TICKS baud cycles;
+   Next Segment     └───────────┘  streams TX_BUF/RX_BUF every 8 bits)
+  (TICKS == 0)
+```
+### BOOT State (On reset/reconfiguration - 4 system clocks) 
+
+The PE reads the first four 16-bit words. This is the configuration
+preamble.
+
+1. Cycle 0 (Word 0x0 -> CFG_CLK): Latches the integer and fractional
+clock divider registers and starts the baud-tick generator.
+
+2. Cycle 1 (Word 0x1 -> CFG_PINS): Configures the 8 GPIO pads (input, push-pull, or open-drain)
+
+3. Cycle 2 (Word 0x2 -> CFG_PINMUX): Latches the pin routing (CS_N, 
+SCLK, DATA0 base) and configures DIR bit (MSB or LSB), and CPOL CPHA clock modes 
+
+4. Cycle 3 (Word 0x0 -> 0000): Reserved for future use, NOP.
+
+Note: On subsequent packets using the same protocol, the host just 
+signals GO without the Boot Phase and execution begins at the first
+segment descriptor in the FETCH_SEG state.
+
+### FETCH_SEG State (Loading a Segment Descriptor)
+
+Now the sequencer fetches the 16-bit Segment Descriptor at RAM[SEG_PC] into the CUR_SEG[15:0] instruction register and increments SEG_PC = SEG_PC + 1.
+
+The hardware looks at the top 2 bits CUR_SEG[15:14] (SEG_TYPE) and sets up the segment hardware:
+
+* If SEG_TYPE == 00 (CONST_SEG):
+
+   * Loads the 7-bit TICK_CNT counter with CUR_SEG[6:0].
+   * Sets the CS_N pin to CUR_SEG[13].
+   * Sets the hardware clock generator enable to CUR_SEG[12] (CLK_EN).
+   * Sets the 4 DATA[3:0] output enables to CUR_SEG[11] (OE) and drives CUR_SEG[10:7] (PIN_VAL[3:0]) onto the DATA pins.
+   * Transitions to RUN_SEG.
+
+* If SEG_TYPE == 01 (DATA_SEG):
+
+   * Loads TICK_CNT with CUR_SEG[6:0].
+   * Sets CS_N ([13]) and CLK_EN ([12]).
+   * Resets the 3-bit sub-byte bit counter BIT_CNT = 0.
+   * If TX is enabled (DIR_MODE is TX or TXRX): Immediately reads 1 byte from the Unified RAM TX buffer (TX_SR <= RAM_BYTE[0x40 + TX_PTR]) and increments TX_PTR <= TX_PTR + 1.
+   * Transitions to RUN_SEG.
+
+* If SEG_TYPE == 10 (WAIT_SEG):
+
+   * Loads TICK_CNT with CUR_SEG[6:0] (as the optional timeout counter).
+   * Transitions to RUN_SEG, where it monitors the selected physical pin (GPIO[PIN_IDX] == POL).
+
+* If SEG_TYPE == 11 (CTRL_SEG):
+
+   * Executes immediately (no RUN_SEG ticks needed!):
+   * If NOTIFY == 1, pulses the pe_done output strobe for 1 cycle to tell the host the frame is finished.
+   * If RST_PTR == 1, resets TX_PTR = 0 and RX_PTR = 0.
+   * Either Halts (returns FSM to IDLE, waiting for the next GO from the host) or Branches (SEG_PC <= TARGET_ADDR and fetches the next descriptor).
+
+### RUN_SEG State (Execute the waveform on Every Baud Tick)
+While in RUN_SEG, the engine steps on every baud tick from the fractional clock divider:
+
+* Clock Generation (if CLK_EN == 1):
+   * Each baud tick consists of two half-cycles (Phase 0 and Phase 1).
+   * The hardware clock flip-flop automatically toggles SCLK (!CPOL on the leading edge, back to CPOL on the trailing edge).
+* If Running CONST_SEG:
+   * Simply holds the constant PIN_VAL[3:0] on the pins, decrements TICK_CNT, and when TICK_CNT == 0, moves back to FETCH_SEG for the next descriptor!
+* If Running DATA_SEG:
+   * On the shift edge (determined by CPHA), shifts 1, 2, or 4 bits (LANES) out of TX_SR[7:0] onto DATA pins.
+   * On the sample edge, samples 1, 2, or 4 bits from the DATA pins into RX_SR[7:0].
+   * Adds LANES (1, 2, or 4) to BIT_CNT.
+   * Whenever BIT_CNT wraps past 7 (8 bits transferred):
+      * If RX is active: writes RX_SR[7:0] into Unified RAM at RAM_BYTE[0x60 + RX_PTR] and increments RX_PTR.
+      * If TX is active (and TICK_CNT > 0): reads the next byte RAM_BYTE[0x40 + TX_PTR] into TX_SR[7:0] and increments TX_PTR!
+   * Decrements TICK_CNT. When TICK_CNT == 0:
+      * If RX was active and BIT_CNT != 0 (a partial byte like 5 bits was received), flushes RX_SR[7:0] to RAM_BYTE[0x60 + RX_PTR++].
+      * Moves back to FETCH_SEG!
+
 ## Configuration Words
 |RAM Word          |Name            |Content                                              |
 |------------------|----------------|-----------------------------------------------------|
