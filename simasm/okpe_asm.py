@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
 """
-okpe_asm.py - Barebones 1-to-1 Assembler for the OKPE2 Segment Descriptor Engine.
+okpe_asm.py - Assembler for the OKPE2 Segment Descriptor Engine.
 
-Every statement maps 1-to-1 to a single 16-bit word in the output .hex file:
-  - DC <uint16>
-  - CONST_SEG CS=<0|1> CLK=<0|1> OE=<0|1> VAL=<0..15> TICKS=<1..128>
-  - DATA_SEG  CS=<0|1> CLK=<0|1> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> RX_PIN=<0|1> TICKS=<1..128>
-  - WAIT_SEG  CS=<0|1> CLK=<0|1> OE=<0|1> POL=<0|1> PIN=<0..7> TIMEOUT=<0..127>
-  - DONE      [RST_TX] [RST_RX]
-  - HALT      [RST_TX] [RST_RX]
-  - JMP_AL    <target> [NOTIFY] [RST_TX] [RST_RX]
-  - JMP_CNT   <count>, <target> [NOTIFY] [RST_TX] [RST_RX]
-  - GPIO_WR   PIN=<0..7> VAL=<0|1> OE=<0|1> TICKS=<0..127>
+Supports:
+  - User-defined macros via:
+      DEFINE <macro_name>
+          <statements...>
+      ENDDEF
+  - Preamble directives: CFG_CLK, CFG_PINS, CFG_PINMUX, CFG_RESERVED, DC
+  - Segment descriptors: CONST, DATA, WAIT
+  - Control descriptors: DONE, GOTO, JMP_AL, LOOP, JMP_CNT, GPIO_WR
 """
 
 import argparse
 import re
 import sys
-from typing import List, Tuple, Dict, Optional
+from typing import List, Tuple, Dict, Union, Optional
+from dataclasses import dataclass, field
 
 
 class AsmError(Exception):
@@ -29,10 +28,25 @@ class AsmError(Exception):
         super().__init__(f"Line {line_num}: {message}\n  > {self.source_line}")
 
 
+@dataclass 
+class MacroInfo:
+    statements: List[Tuple[int, str, str]] = field(default_factory=list)
+    count: int = 0
+
 class OKPE2Assembler:
     MAX_WORDS = 32  # Words 0x00..0x1F (4 Preamble words + 28 Segment Descriptors)
 
+    RESERVED_KEYWORDS = {
+        "DEFINE", "ENDDEF",
+        "DC", "CFG_CLK", "CFG_PINS", "CFG_PINMUX", "CFG_RESERVED",
+        "CONST","CONST_SEG", "DATA","DATA_SEG" "WAIT","WAIT_SEG",
+        "DONE", "GOTO", "JMP_AL", "LOOP", "JMP_CNT", "GPIO_WR",
+    }
+
     def __init__(self):
+        # macro_name -> List [List of (line_num, statement, original_line , expansion count]
+#        self.macros: Dict[str, Tuple[List[Tuple[int, str, str]], int ]]  = {}
+        self.macros: Dict[str, MacroInfo] = {}
         self.labels: Dict[str, int] = {}
         self.statements: List[Tuple[int, str, str]] = []  # (line_num, clean_stmt, orig_line)
         self.words: List[Tuple[int, str, str]] = []       # (word_val, comment, orig_line)
@@ -63,11 +77,31 @@ class OKPE2Assembler:
         raise AsmError(line_num, f"Expected 0/1 or OFF/ON, got '{val_str}'", src)
 
     @staticmethod
+    def parse_bool_or_bit(val_str: str, line_num: int, src: str) -> int:
+        v = val_str.upper()
+        if v in ("1", "ON", "HIGH", "TRUE", "EN", "OUT", "MSB"):
+            return 1
+        if v in ("0", "OFF", "LOW", "FALSE", "DIS", "IN", "HIZ", "LSB"):
+            return 0
+        raise AsmError(line_num, f"Invalid boolean/bit flag '{val_str}'", src)
+
+    @staticmethod
     def parse_pin(val_str: str, line_num: int, src: str) -> int:
         v = val_str.upper()
         if v.startswith("GPIO"):
             v = v[4:]
         return OKPE2Assembler.parse_int(v, line_num, src, 0, 7)
+
+    @staticmethod
+    def parse_kv_args(tokens: List[str], line_num: int, src: str) -> Dict[str, str]:
+        """Parses KEY=VALUE tokens into a dictionary for preamble helpers."""
+        kv = {}
+        for tok in tokens:
+            if "=" not in tok:
+                raise AsmError(line_num, f"Expected KEY=VALUE argument, got '{tok}'", src)
+            k, v = tok.split("=", 1)
+            kv[k.upper()] = v.upper()
+        return kv
 
     @staticmethod
     def parse_kv(tokens: List[str], required_keys: set, allowed_keys: set,
@@ -88,39 +122,144 @@ class OKPE2Assembler:
         return kv
 
     # -------------------------------------------------------------------------
-    # Pass 1: Strip comments & collect labels
+    # Pass 1: Parse DEFINE..ENDDEF macros, expand macros, and collect labels
     # -------------------------------------------------------------------------
+    def _expand_statement_or_macro(self, line_num: int, stmt: str, orig_line: str) -> List[Tuple[int, str, str]]:
+        """Recursively expands a statement if its first token is a defined macro."""
+
+        tokens = [t.strip() for t in re.split(r"[\s,]+", stmt) if t.strip()]
+        mnemonic = tokens[0].upper()
+
+        if mnemonic in self.macros:
+            if len(tokens) > 1:
+                raise AsmError(line_num, f"Macro '{mnemonic}' does not take arguments", orig_line)
+            statements = self.macros[mnemonic].statements
+            # Each macro expansion increases the expansion count
+            expansion_count = self.macros[mnemonic].count + 1
+            # Next expansion will use this expansion value
+            self.macros[mnemonic].count = expansion_count
+
+            expanded = []
+            for m_line_num, m_stmt, m_orig in statements:
+                m_new_stmt = m_stmt
+                # Tokenize the macro statement to check for labels that need to be uniquified
+                m_tokens = [t.strip() for t in re.split(r"[\s,]+", m_stmt) if t.strip()]
+                macro_invocation = m_tokens[0]
+                # Macro cannot expand itself recursively 
+                if macro_invocation == mnemonic: 
+                    raise AsmError(line_num, f"Recursive macro invocation detected for '{mnemonic}'", orig_line)
+                # Can expand other macros within a macro, however.
+                if macro_invocation in self.macros:
+                    expanded.extend(self._expand_statement_or_macro(m_line_num, m_stmt, m_orig))
+                    continue
+
+                if m_tokens[0] in ["GOTO", "JMP_AL", "LOOP", "JMP_CNT"]:
+                    # For control flow instructions, we need to ensure that any labels used as targets are also uniquified
+                    token_index = 2 if m_tokens[0] in ["LOOP", "JMP_CNT"] else 1
+                    target_token = m_tokens[token_index] if len(m_tokens) > 1 else None
+                    unique_target = f"{target_token}_{expansion_count}"
+                    m_new_stmt = m_stmt.replace(target_token, unique_target.upper(), 1)
+                    #line_info[line_info.index((m_line_num, m_stmt, m_orig))] = ( m_line_num, m_new_stmt, m_orig)
+                if m_tokens and ":" in m_tokens[0]:
+                    label_tok = m_tokens[0]
+                    if not label_tok.startswith("@"):
+                        raise AsmError(m_line_num, "Macro labels must start with '@' to avoid collisions", m_orig)
+                    # Generate a unique label by appending a counter
+                    unique_label = f"{label_tok[:-1]}_{expansion_count}:".upper()
+                    m_new_stmt = m_stmt.replace(label_tok, unique_label, 1)
+                    #line_info[line_info.index((m_line_num, m_stmt, m_orig))] = ( m_line_num, m_new_stmt, m_orig)
+                expanded.append((m_line_num, m_new_stmt, m_orig))
+            return expanded
+
+        return [(line_num, stmt, orig_line)]
+
+    def handle_label(self, line_num: int, line: str, raw_line: str, pc: int):
+        if ":" in line.split()[0]:
+            label_tok = line.split()[0]
+            if not label_tok.endswith(":"):
+                raise AsmError(line_num, f"Malformed label '{label_tok}'", raw_line)
+            label_name = label_tok[:-1].upper()
+            if not re.match(r"^[@]*[A-Z_][A-Z0-9_]*$", label_name):
+                raise AsmError(line_num, f"Invalid label identifier '{label_name}'", raw_line)
+            if label_name in self.labels:
+                raise AsmError(line_num, f"Duplicate label '{label_name}'", raw_line)
+            self.labels[label_name] = pc
+            print (f"{label_name}")
+            line = line[len(label_tok):].strip()
+        return line
+
     def pass1_collect_labels(self, source_text: str):
+        self.macros.clear()
         self.labels.clear()
         self.statements.clear()
         pc = 0
+
+        in_macro: Optional[str] = None
+        macro_start_line = 0
 
         for line_num, raw_line in enumerate(source_text.splitlines(), start=1):
             line = re.split(r";|//|#", raw_line, maxsplit=1)[0].strip()
             if not line:
                 continue
 
-            # Extract leading label if present (e.g., "loop:")
-            if ":" in line.split()[0]:
-                label_tok = line.split()[0]
-                if not label_tok.endswith(":"):
-                    raise AsmError(line_num, f"Malformed label '{label_tok}'", raw_line)
-                label_name = label_tok[:-1].upper()
-                if not re.match(r"^[A-Z_][A-Z0-9_]*$", label_name):
-                    raise AsmError(line_num, f"Invalid label identifier '{label_name}'", raw_line)
-                if label_name in self.labels:
-                    raise AsmError(line_num, f"Duplicate label '{label_name}'", raw_line)
-                self.labels[label_name] = pc
-                line = line[len(label_tok):].strip()
+            tokens = [t.strip() for t in re.split(r"[\s,]+", line) if t.strip()]
+            first_upper = tokens[0].upper()
+
+            # Handle DEFINE <macro_name>
+            if first_upper == "DEFINE":
+                if in_macro is not None:
+                    raise AsmError(line_num, f"Cannot nest DEFINE inside macro '{in_macro}'", raw_line)
+                if len(tokens) != 2:
+                    raise AsmError(line_num, "DEFINE requires a single macro name: DEFINE <name>", raw_line)
+                macro_name = tokens[1].upper()
+                if not re.match(r"^[A-Z_][A-Z0-9_]*$", macro_name):
+                    raise AsmError(line_num, f"Invalid macro identifier '{macro_name}'", raw_line)
+                if macro_name in self.RESERVED_KEYWORDS:
+                    raise AsmError(line_num, f"Cannot use reserved keyword '{macro_name}' as macro name", raw_line)
+                if macro_name in self.macros:
+                    raise AsmError(line_num, f"Duplicate macro definition '{macro_name}'", raw_line)
+                in_macro = macro_name
+                macro_start_line = line_num
+                macro_body = MacroInfo() 
+                continue
+
+            # Handle ENDDEF
+            if first_upper == "ENDDEF":
+                if in_macro is None:
+                    raise AsmError(line_num, "ENDDEF without matching DEFINE", raw_line)
+                if len(tokens) != 1:
+                    raise AsmError(line_num, "ENDDEF takes no arguments", raw_line)
+                self.macros[in_macro] = macro_body
+                in_macro = None
+                continue
+
+            # If currently recording inside a DEFINE ... ENDDEF block
+            if in_macro is not None:
+                macro_body.statements.append((line_num, line, raw_line))
+                continue
+
+            # Normal code stream: Extract leading label if present (e.g., "loop:")
+            line = self.handle_label(line_num, line, raw_line, pc)
 
             if not line:
                 continue
 
-            if pc >= self.MAX_WORDS:
-                raise AsmError(line_num, f"Program exceeds {self.MAX_WORDS} words (0x00..0x1F)", raw_line)
+            # Expand statement (if it is a macro invocation, substitute its statements verbatim)
+            expanded_stmts = self._expand_statement_or_macro(line_num, line, raw_line)
+            for exp_line_num, exp_stmt, exp_orig in expanded_stmts:
+                # Handle macro labels
+                exp_stmt = self.handle_label(exp_line_num, exp_stmt, exp_orig, pc)
+                # label should be gone now (its in the label symbol table)
+                if not exp_stmt:
+                    continue
+                if pc >= self.MAX_WORDS:
+                    raise AsmError(exp_line_num, f"Program exceeds {self.MAX_WORDS} words (0x00..0x1F)", exp_orig)
+                self.statements.append((exp_line_num, exp_stmt, exp_orig))
+                print (f"{exp_line_num} {exp_stmt}")
+                pc += 1
 
-            self.statements.append((line_num, line, raw_line))
-            pc += 1
+        if in_macro is not None:
+            raise AsmError(macro_start_line, f"Unclosed DEFINE '{in_macro}' (missing ENDDEF)", "")
 
     # -------------------------------------------------------------------------
     # Pass 2: Encode 16-bit words
@@ -130,15 +269,61 @@ class OKPE2Assembler:
         mnemonic = tokens[0].upper()
         args = tokens[1:]
 
-        # 1. DC <16-bit constant>
+        # DC <16-bit constant>
         if mnemonic == "DC":
             if len(args) != 1:
                 raise AsmError(line_num, "DC requires a single 16-bit value", orig_line)
             val = self.parse_int(args[0], line_num, orig_line, 0, 0xFFFF)
             return val, f"DC 0x{val:04X}"
 
+        # Friendly Preamble Helpers (Words 0x00..0x03)
+        if mnemonic == "CFG_CLK":
+            kv = self.parse_kv_args(args, line_num, orig_line)
+            int_div = self.parse_int(kv.get("INT", "1"), line_num, orig_line, 0, 255)
+            frac_div = self.parse_int(kv.get("FRAC", "0"), line_num, orig_line, 0, 255)
+            word = (int_div << 8) | frac_div
+            return word, f"CFG_CLK INT={int_div} FRAC={frac_div}"
+
+        if mnemonic == "CFG_PINS":
+            # Either CFG_PINS <16-bit hex> or CFG_PINS P0=OUT P1=IN P2=OD ...
+            if len(args) == 1 and "=" not in args[0]:
+                word = self.parse_int(args[0], line_num, orig_line, 0, 0xFFFF)
+                return word, f"CFG_PINS 0x{word:04X}"
+            kv = self.parse_kv_args(args, line_num, orig_line)
+            word = 0
+            mode_map = {"IN": 0b00, "HIZ": 0b00, "OUT": 0b01, "PP": 0b01, "OD": 0b10, "RSVD": 0b11}
+            default_mode = mode_map.get(kv.get("DEFAULT", "IN"), 0b00)
+            for pin in range(8):
+                key = f"P{pin}" if f"P{pin}" in kv else f"GPIO{pin}"
+                m_str = kv.get(key, None)
+                if m_str is not None:
+                    if m_str not in mode_map:
+                        raise AsmError(line_num, f"Invalid pin mode '{m_str}' (use IN, OUT, OD)", orig_line)
+                    m_val = mode_map[m_str]
+                else:
+                    m_val = default_mode
+                word |= (m_val << (pin * 2))
+            return word, f"CFG_PINS 0x{word:04X}"
+
+        if mnemonic == "CFG_PINMUX":
+            kv = self.parse_kv_args(args, line_num, orig_line)
+            cs_n = self.parse_pin(kv.get("CS", kv.get("CS_N", "1")), line_num, orig_line)
+            sclk = self.parse_pin(kv.get("SCLK", kv.get("SCK", "0")), line_num, orig_line)
+            data0 = self.parse_pin(kv.get("DATA0", "2"), line_num, orig_line)
+            cpol = self.parse_bool_or_bit(kv.get("CPOL", "0"), line_num, orig_line)
+            cpha = self.parse_bool_or_bit(kv.get("CPHA", "0"), line_num, orig_line)
+            dir_bit = self.parse_bool_or_bit(kv.get("DIR", "MSB"), line_num, orig_line)
+            if cs_n == sclk:
+                raise AsmError(line_num, f"CFG_PINMUX conflict: CS_N and SCLK both mapped to GPIO{cs_n}", orig_line)
+            word = ((cs_n & 0x7) << 10) | ((sclk & 0x7) << 7) | (cpol << 5) | (cpha << 4) | ((data0 & 0x7) << 1) | dir_bit
+            return word, f"CFG_PINMUX CS=GPIO{cs_n} SCLK=GPIO{sclk} DATA0=GPIO{data0} CPOL={cpol} CPHA={cpha} DIR={'MSB' if dir_bit else 'LSB'}"
+
+        if mnemonic == "CFG_RESERVED":
+            val = self.parse_int(args[0], line_num, orig_line, 0, 0xFFFF) if args else 0
+            return val, f"CFG_RESERVED 0x{val:04X}"
+
         # 2. CONST_SEG (SEG_TYPE = 00)
-        if mnemonic == "CONST_SEG":
+        if mnemonic in ("CONST", "CONST_SEG"):
             keys = {"CS", "CLK", "OE", "VAL", "TICKS"}
             kv = self.parse_kv(args, keys, keys, line_num, orig_line)
             cs_val = self.parse_bit(kv["CS"], line_num, orig_line)
@@ -157,7 +342,7 @@ class OKPE2Assembler:
             return word, f"CONST_SEG CS={cs_val} CLK={clk_en} OE={oe} VAL=0x{pin_val:X} TICKS={ticks}"
 
         # 3. DATA_SEG (SEG_TYPE = 01)
-        if mnemonic == "DATA_SEG":
+        if mnemonic in ("DATA", "DATA_SEG"):
             req = {"CS", "CLK", "MODE", "LANES", "RX_PIN", "TICKS"}
             kv = self.parse_kv(args, req, req, line_num, orig_line)
             cs_val = self.parse_bit(kv["CS"], line_num, orig_line)
@@ -189,7 +374,7 @@ class OKPE2Assembler:
             return word, f"DATA_SEG CS={cs_val} CLK={clk_en} MODE={kv['MODE']} LANES={lanes_val} RX_PIN={rx_pin} TICKS={ticks}"
 
         # 4. WAIT_SEG (SEG_TYPE = 10)
-        if mnemonic == "WAIT_SEG":
+        if mnemonic in ("WAIT", "WAIT_SEG"):
             req = {"CS", "CLK", "OE", "POL", "PIN", "TIMEOUT"}
             kv = self.parse_kv(args, req, req, line_num, orig_line)
             cs_val = self.parse_bit(kv["CS"], line_num, orig_line)
@@ -210,27 +395,27 @@ class OKPE2Assembler:
             )
             return word, f"WAIT_SEG CS={cs_val} CLK={clk_en} OE={oe} POL={pol} PIN={pin_idx} TIMEOUT={timeout}"
 
-        # 5. CTRL_SEG (SEG_TYPE = 11): DONE / HALT (CTRL_OP = 00)
-        if mnemonic in ("DONE", "HALT"):
-            notify = 1 if mnemonic == "DONE" else 0
+        # 5. CTRL_SEG (SEG_TYPE = 11): DONE  (CTRL_OP = 00)
+        if mnemonic == "DONE":
             flags = {a.upper() for a in args}
-            unknown = flags - {"RST_TX", "RST_RX"}
+            unknown = flags - {"NOTIFY", "RST_TX", "RST_RX"}
             if unknown:
                 raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
+            notify = 1 if "NOTIFY" in flags else 0  
             rst_tx = 1 if "RST_TX" in flags else 0
             rst_rx = 1 if "RST_RX" in flags else 0
             word = (0b11 << 14) | (0b00 << 12) | (notify << 11) | (rst_tx << 10) | (rst_rx << 9)
-            return word, f"{mnemonic} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"DONE NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
 
         # 6. CTRL_SEG (SEG_TYPE = 11): JMP_AL (CTRL_OP = 01)
-        if mnemonic == "JMP_AL":
+        if mnemonic == "GOTO" or mnemonic == "JMP_AL":
             if not args:
-                raise AsmError(line_num, "JMP_AL requires <target_addr_or_label>", orig_line)
+                raise AsmError(line_num, f"{mnemonic} requires <target_addr_or_label>", orig_line)
             target_addr = self.resolve_target(args[0].upper(), line_num, orig_line)
             flags = {a.upper() for a in args[1:]}
             unknown = flags - {"NOTIFY", "RST_TX", "RST_RX"}
             if unknown:
-                raise AsmError(line_num, f"Unknown flag(s) in JMP_AL: {sorted(unknown)}", orig_line)
+                raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
             notify = 1 if "NOTIFY" in flags else 0
             rst_tx = 1 if "RST_TX" in flags else 0
             rst_rx = 1 if "RST_RX" in flags else 0
@@ -242,18 +427,18 @@ class OKPE2Assembler:
                 | (rst_rx << 9)
                 | (target_addr & 0x1F)
             )
-            return word, f"JMP_AL TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"{mnemonic} TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
 
         # 7. CTRL_SEG (SEG_TYPE = 11): JMP_CNT (CTRL_OP = 10)
-        if mnemonic == "JMP_CNT":
+        if mnemonic == "LOOP" or mnemonic == "JMP_CNT":
             if len(args) < 2:
-                raise AsmError(line_num, "JMP_CNT requires <count>, <target_addr_or_label>", orig_line)
+                raise AsmError(line_num, f"{mnemonic} requires <count>, <target_addr_or_label>", orig_line)
             count = self.parse_int(args[0], line_num, orig_line, 1, 16)
             target_addr = self.resolve_target(args[1].upper(), line_num, orig_line)
             flags = {a.upper() for a in args[2:]}
             unknown = flags - {"NOTIFY", "RST_TX", "RST_RX"}
             if unknown:
-                raise AsmError(line_num, f"Unknown flag(s) in JMP_CNT: {sorted(unknown)}", orig_line)
+                raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
             notify = 1 if "NOTIFY" in flags else 0
             rst_tx = 1 if "RST_TX" in flags else 0
             rst_rx = 1 if "RST_RX" in flags else 0
@@ -266,7 +451,7 @@ class OKPE2Assembler:
                 | ((count - 1) << 5)
                 | (target_addr & 0x1F)
             )
-            return word, f"JMP_CNT COUNT={count} TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"{mnemonic} COUNT={count} TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
 
         # 8. CTRL_SEG (SEG_TYPE = 11): GPIO_WR (CTRL_OP = 11)
         if mnemonic == "GPIO_WR":
@@ -286,7 +471,7 @@ class OKPE2Assembler:
             )
             return word, f"GPIO_WR PIN={pin_idx} VAL={pin_val} OE={oe} TICKS={ticks}"
 
-        raise AsmError(line_num, f"Unknown instruction '{mnemonic}'", orig_line)
+        raise AsmError(line_num, f"Unknown instruction or macro '{mnemonic}'", orig_line)
 
     def resolve_target(self, token: str, line_num: int, orig_line: str) -> int:
         if token in self.labels:
@@ -316,7 +501,7 @@ class OKPE2Assembler:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="OKPE2 Barebones Segment Descriptor Assembler")
+    parser = argparse.ArgumentParser(description="OKPE2 Segment Descriptor Assembler")
     parser.add_argument("input", help="Input .okpe assembly source file")
     parser.add_argument("-o", "--output", help="Output .hex file (default: stdout)")
     parser.add_argument("--no-comments", action="store_true", help="Emit pure hex words without // comments")

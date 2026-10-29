@@ -107,6 +107,16 @@ class OKPE2Simulator:
             word_idx += 1
         self.booted = False
 
+    # List of 16-bit integers (0..65535) to load into Unified RAM[0x00..0x3F]
+    def load_int_list(self, int_list: List[str]):
+        word_idx = 0
+        for word in int_list:
+            if word_idx >= self.DESC_MAX_WORDS:
+                raise ValueError(f"List length exceeds {self.DESC_MAX_WORDS} descriptor words")
+            self.write_ram_word16(word_idx, word)
+            word_idx += 1
+        self.booted = False
+
     def write_ram_word16(self, word_idx: int, val: int):
         """Writes a 16-bit word (Little-Endian) to Unified RAM."""
         byte_addr = (word_idx * 2) & 0x7E
