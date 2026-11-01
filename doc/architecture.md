@@ -509,18 +509,41 @@ CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
 | 11 (2b) |	2b	| 1b | 1b | 1b| 4b	|5b  |
 
 
-   * DONE [RST_TX] [RST_RX] → CTRL_OP=00, NOTIFY=1 (Halts and pulses pe_done)
-   * HALT [RST_TX] [RST_RX] → CTRL_OP=00, NOTIFY=0 (Halts silently)
-      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0.
+   * DONE [RST_TX] [RST_RX] → CTRL_OP=00
+      * Halts PE operation and asserts pe_done signal
+      if NOTIFY is true (1). pe_done is not assert if NOTIFY
+      is false (0)
+      * CS_N is deasserted on the first phase clock execution of DONE execution.
+      * SCLK is driven to configured CPOL idle state on 
+      the first phase clock of DONE execution.
+      * Internal pe_done (if NOTIFY is true) is driven
+      high for one engine tick cycle after DONE execution cycle, therefore the PE engine tick clock is 
+      driven for 1 additional engine tick following DONE execution. 
+      * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
+      * COUNT and TARGET_ADDR fields are unused and must
+      be zero
    * JMP_AL <target_addr> [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=01
-      * Jumps to <target_addr>, NOTIFY activates if set.
-      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0.
+      * Jumps to <target_addr> on next engine tick cycle, NOTIFY, if set, sets pe_done for 1 engine tick following the JMP_AL engine tick. 
+      * <target_addr> valid address range is 4..31. It is
+      invalid to jump to configuration addresses 0..3.
+      * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
+      * The COUNT field is unused and must be set to 0.
    * JMP_CNT <count>, <target_addr> [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=10
-      * <count> is encoded as <count> + 1 (so 0000 = 1 = 2 passes total and 1111 = 16 = 17 passes total)
-      * Jump to <target_addr> <count> times. NOTIFY activates after
-      final loop
-      * RST_TX, RST_RX = 1, reset TX_PTR, RX_PTR to 0. Active for each
-      iteration
+      * Jump to <target_addr> <count>+1 times.
+      * <count>==0000 means jump to <target> 0000+1 times
+      <count>==1111 means jump to <target> 15+1 (16) times. 
+      * In source language, JMP_CNT 1,<target_addr> is encoded as COUNT==0000. JMP_CNT 0,<target_addr> is 
+      invalid. JMP_CNT 17,<target_addr> is invalid. 
+      Valid encoding values for COUNT or 0..15. Valid source
+      <count> values are 1..16.
+      * NOTIFY, if set, sets pe_done for 1 engine tick following after the final JMP_CNT segment iteration. 
+      * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
+      The pointers are reset for each iteration of the
+      loop.  This implies that the buffer pointers remain
+      fixed to 0 in a loop if RST_TX, RST_RX == 1.
+      * If RST_TX, RST_RX == 0, pointers are incremented
+      during the JMP_CNT engine tick cycle. Pointers
+      wrap around modulo the FIFO length.
 
 CTRL_OP = GPIO_WR(11)
 |[15:14] |	[13:12] | [11] | [10] |	[9:7]| [6:0] |
@@ -529,11 +552,16 @@ CTRL_OP = GPIO_WR(11)
 | 11 (2b) |	2b	| 1b | 1b | 3b	|7b  |
 
 
-   * Directly sets or clears any physical GPIO[7:0] pin (for auxiliary chip selects, reset lines, or DCX pins on displays) without touching the DATA_SEG SerDes!
+   * Directly sets or clears any physical GPIO[7:0] pins
+   for TICK number of engine tick cycles. 
+   * TICKS==0 means advance to the next segment immediately 
+   * TICKS>0 insert TICKS number of engine ticks before advancing.
+   * OE==1, Enable output driver on pin
+   * OE==0, Put pin in HIZ (input) mode
 
 ## Macro Programming Language
 
-TBD.
+See assembler manual.
 
 ### Configuration Header
 

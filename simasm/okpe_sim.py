@@ -8,6 +8,7 @@ and writes a Value Change Dump (.vcd) waveform file for GTKWave inspection.
 """
 
 import argparse
+import logging
 import sys
 from typing import List, Optional, Union
 
@@ -48,6 +49,7 @@ class OKPE2Simulator:
         # Runtime Working Registers
         self.state = self.STATE_IDLE
         self.boot_idx = 0
+        self.cur_pc = 0           # Current executing PC 
         self.seg_pc = 4           # 5-bit Descriptor PC (Words 0..31)
         self.cur_seg = 0          # Latched 16-bit Segment Descriptor
         self.tick_cnt = 0         # 7-bit remaining ticks in current segment
@@ -335,10 +337,12 @@ class OKPE2Simulator:
 
     def start_segment(self, seg_word: int):
         """Decodes CUR_SEG during STATE_FETCH and prepares STATE_RUN."""
+        logging.info(f" DECODE")
         seg_type = (seg_word >> 14) & 0b11
 
         # Type 11: CTRL_SEG
         if seg_type == 0b11:
+            logging.info(f" {self.cur_pc:#04X}: CTRL_SEG")
             ctrl_op = (seg_word >> 12) & 0b11
 
             if ctrl_op in (0b00, 0b01, 0b10):
@@ -398,6 +402,7 @@ class OKPE2Simulator:
         self.baud_phase = 0
 
         if seg_type == 0b00:  # CONST_SEG
+            logging.info(f" {self.cur_pc:#04X}: CONST_SEG")
             oe = (seg_word >> 11) & 1
             pin_val = (seg_word >> 7) & 0xF
             self.tick_cnt = (seg_word & 0x7F) + 1
@@ -407,6 +412,7 @@ class OKPE2Simulator:
             self.state = self.STATE_RUN
 
         elif seg_type == 0b01:  # DATA_SEG
+            logging.info(f" {self.cur_pc:#04X}: DATA_SEG")
             dir_mode = (seg_word >> 10) & 0b11
             lanes_enc = (seg_word >> 8) & 0b11
             lanes = {0: 1, 1: 2, 2: 4}.get(lanes_enc, 1)
@@ -437,6 +443,7 @@ class OKPE2Simulator:
             self.state = self.STATE_RUN
 
         elif seg_type == 0b10:  # WAIT_SEG
+            logging.info(f" {self.cur_pc:#04X}: DATA_SEG")
             oe = (seg_word >> 11) & 1
             if not oe:
                 self.data_oe = [0, 0, 0, 0]
@@ -570,6 +577,7 @@ class OKPE2Simulator:
         self.pe_done = 0
 
         if self.state == self.STATE_BOOT:
+            logging.info(f"{self.cycle}: STATE_BOOT")
             word = self.read_ram_word16(self.boot_idx)
             self.decode_preamble_word(self.boot_idx, word)
             self.boot_idx += 1
@@ -577,11 +585,14 @@ class OKPE2Simulator:
                 self.state = self.STATE_FETCH
 
         elif self.state == self.STATE_FETCH:
+            logging.info(f"{self.cycle}: STATE_FETCH")
             self.cur_seg = self.read_ram_word16(self.seg_pc)
+            self.cur_pc = self.seg_pc
             self.seg_pc = (self.seg_pc + 1) & 0x1F
             self.start_segment(self.cur_seg)
 
         elif self.state == self.STATE_RUN:
+            logging.info(f"{self.cycle}: STATE_RUN")
             if self.step_baud_divider():
                 self.step_run_segment_half_tick()
 
@@ -604,6 +615,8 @@ class OKPE2Simulator:
     def record_vcd_snapshot(self):
         snap = {
             "state": self.state,
+            "engine_clock": self.baud_phase,
+            "cur_pc": self.cur_pc,
             "seg_pc": self.seg_pc,
             "cur_seg": self.cur_seg,
             "tick_cnt": self.tick_cnt,
@@ -627,6 +640,8 @@ class OKPE2Simulator:
 
             # Internal Signals
             f.write("$var wire 2 ! state [1:0] $end\n")
+            f.write("$var wire 1 ^ engine_clock  $end\n")
+            f.write("$var wire 5 ~ cur_pc [4:0] $end\n")
             f.write("$var wire 5 \" seg_pc [4:0] $end\n")
             f.write("$var wire 16 # cur_seg [15:0] $end\n")
             f.write("$var wire 7 $ tick_cnt [6:0] $end\n")
@@ -652,6 +667,10 @@ class OKPE2Simulator:
                 f.write(f"#{cyc * ns_per_cycle}\n")
                 if prev is None or snap["state"] != prev["state"]:
                     f.write(f"b{snap['state']:02b} !\n")
+                if prev is None or snap["engine_clock"] != prev["engine_clock"]:
+                    f.write(f"b{snap['engine_clock']:02b} ^\n")
+                if prev is None or snap["cur_pc"] != prev["cur_pc"]:
+                    f.write(f"b{snap['cur_pc']:05b} ~\n")
                 if prev is None or snap["seg_pc"] != prev["seg_pc"]:
                     f.write(f"b{snap['seg_pc']:05b} \"\n")
                 if prev is None or snap["cur_seg"] != prev["cur_seg"]:
@@ -678,14 +697,43 @@ class OKPE2Simulator:
                 prev = snap
 
 
+def setup_logging(log_target: str|None) -> None:
+    """Configures the root logger based on the command line flag."""
+    if log_target is None:
+        # Logging is entirely disabled (sends all logs to a black hole)
+        logging.getLogger().addHandler(logging.NullHandler())
+        return
+
+    # Basic formatting configuration for our logs
+    log_format = "[%(levelname)s] %(message)s"
+    
+    if log_target == 'stdout':
+        # Direct logs to standard output instead of a file
+        logging.basicConfig(
+            level=logging.INFO,
+            format=log_format,
+            stream=sys.stdout
+        )
+    else:
+        # Direct logs to a specified file path
+        logging.basicConfig(
+            level=logging.INFO,
+            format=log_format,
+            filename=log_target,
+            filemode='a'  # Appends to the file if it already exists
+        )    
+
 def main():
     parser = argparse.ArgumentParser(description="OKPE2 Cycle-Accurate Simulator")
     parser.add_argument("hexfile", help="Input .hex file generated by okpe_asm.py")
     parser.add_argument("-v", "--vcd", default="okpe2.vcd", help="Output VCD filename (default: okpe2.vcd)")
+    parser.add_argument('-l', '--log', nargs='?', const='stdout', default=None, help="Enable logging: --log FILE | --log")
     parser.add_argument("--tx", nargs="*", default=[], help="Hex bytes to preload into TX_BUF (e.g. --tx 0x55 0xAA)")
     parser.add_argument("--rx-len", type=int, default=4, help="Number of RX_BUF bytes to print after completion")
     parser.add_argument("--max-cycles", type=int, default=50000, help="Maximum system clock cycles to simulate")
     args = parser.parse_args()
+
+    setup_logging(args.log)
 
     sim = OKPE2Simulator()
     sim.load_hex_file(args.hexfile)
@@ -693,16 +741,17 @@ def main():
     if args.tx:
         tx_bytes = [int(x, 0) & 0xFF for x in args.tx]
         sim.host_write_tx_bytes(tx_bytes)
-        print(f"Preloaded TX_BUF ({len(tx_bytes)} bytes): {[f'0x{b:02X}' for b in tx_bytes]}")
+        logging.info(f"Preloaded TX_BUF ({len(tx_bytes)} bytes): {[f'0x{b:02X}' for b in tx_bytes]}")
 
+    logging.info("Starting execution")
     sim.trigger_go(reconfig=True)
     cycles = sim.run_until_idle(max_cycles=args.max_cycles)
     sim.write_vcd(args.vcd)
 
     rx_bytes = sim.host_read_rx_bytes(args.rx_len)
-    print(f"Simulation finished in {cycles} cycles. State={'IDLE' if sim.state == 0 else 'RUNNING'}")
-    print(f"RX_BUF[0..{args.rx_len - 1}]: {[f'0x{b:02X}' for b in rx_bytes]}")
-    print(f"Wrote waveform to {args.vcd}")
+    logging.info(f"Simulation finished in {cycles} cycles. State={'IDLE' if sim.state == 0 else 'RUNNING'}")
+    logging.info(f"RX_BUF[0..{args.rx_len - 1}]: {[f'0x{b:02X}' for b in rx_bytes]}")
+    logging.info(f"Wrote waveform to {args.vcd}")
 
 
 if __name__ == "__main__":
