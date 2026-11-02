@@ -450,6 +450,22 @@ class OKPE2Simulator:
             self.tick_cnt = seg_word & 0x7F  # 0 = infinite wait, 1..127 = timeout
             self.state = self.STATE_RUN
 
+    def finish_segment(self):
+        """Called at the end of STATE_RUN to resolve a following CTRL_SEG in the same cycle."""
+        next_seg = self.read_ram_word16(self.seg_pc)
+        next_type = (next_seg >> 14) & 0b11
+        ctrl_op = (next_seg >> 12) & 0b11
+
+        # If the next descriptor is DONE (00), JMP_AL (01), or JMP_CNT/LOOP (10),
+        # execute it immediately so we don't spend a STATE_FETCH cycle on it.
+        if next_type == 0b11 and ctrl_op in (0b00, 0b01, 0b10):
+            self.cur_pc = self.seg_pc
+            self.seg_pc = (self.seg_pc + 1) & 0x1F
+            self.start_segment(next_seg)
+        else:
+            self.state = self.STATE_FETCH      
+        return self.state
+
     def step_run_segment_half_tick(self):
         """Executes Phase 0 (leading edge) or Phase 1 (trailing edge) of a baud tick."""
         seg_type = (self.cur_seg >> 14) & 0b11
@@ -463,7 +479,7 @@ class OKPE2Simulator:
                 self.baud_phase = 0
                 self.tick_cnt -= 1
                 if self.tick_cnt <= 0:
-                    self.state = self.STATE_FETCH
+                    self.state = self.finish_segment()
             return
 
         # WAIT_SEG
@@ -472,7 +488,7 @@ class OKPE2Simulator:
             pin_idx = (self.cur_seg >> 7) & 0x7
             if self.sample_pin(pin_idx) == pol:
                 self.sclk_out = self.cpol
-                self.state = self.STATE_FETCH
+                self.state = self.finish_segment()
                 return
             if self.baud_phase == 0:
                 if clk_en:
@@ -485,7 +501,7 @@ class OKPE2Simulator:
                 if self.tick_cnt > 0:
                     self.tick_cnt -= 1
                     if self.tick_cnt == 0:
-                        self.state = self.STATE_FETCH
+                        self.state = self.finish_segment()
             return
 
         # CONST_SEG (00)
@@ -500,7 +516,7 @@ class OKPE2Simulator:
                 self.baud_phase = 0
                 self.tick_cnt -= 1
                 if self.tick_cnt <= 0:
-                    self.state = self.STATE_FETCH
+                    self.state = self.finish_segment()
             return
 
         # DATA_SEG (01)
@@ -561,7 +577,7 @@ class OKPE2Simulator:
                         self.ram[self.RX_BUF_BASE + self.rx_ptr] = self.rx_sr
                         self.rx_ptr = (self.rx_ptr + 1) & self.BUF_MASK
                         self.bit_cnt = 0
-                    self.state = self.STATE_FETCH
+                    self.state = self.finish_segment()
                 else:
                     # Prepare next bit on DATA lines for CPHA=0 (or async CLK=0)
                     if tx_en and (self.cpha == 0 or not clk_en):
