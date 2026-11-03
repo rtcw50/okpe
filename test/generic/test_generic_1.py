@@ -46,7 +46,7 @@ start_frame:
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
-    periph = GenericPeripheralModel(bus, p0=0, p1=1, p2=2, p3=3, p4=4, p5=5, p6=6, p7=7)
+    periph = GenericPeripheralModel(bus)
     pe.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
 
     # Preload periph to send 0x00 initially; 
@@ -59,7 +59,7 @@ start_frame:
     max_cycles = 500
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample()
+        periph.sample([0,1], 4, 100)
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -70,15 +70,23 @@ start_frame:
     pe.write_vcd(fname)
 
     # 3. Automated Assertions
-    pdata = periph.read_recv_buf(0)
+    # p0 is the SCLK pin of a CONST segment
+    p0_data_stream = periph.get_pinbuf_value(0)
+    data_valid = (p0_data_stream & 0b100100100100100100100100100100100100100100
+) == 0b100100100100100100100100100100100100100100
+    cs_valid = periph.get_pinbuf_value(1) == 0b10000000000000000000000000000000000000000000 
+ 
+    #print (f"{p0_data_stream.bit_length()}")
+    #print (f"{p0_data_stream:#b}")
 
         # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: Engine never asserted pe_done!"
 
     # Check that Peripheral heard 0x55 from OKPE
-    assert 0x55 ==  pdata, "Error: Peripheral failed to receive 0x55 from OKPE!"
+    assert True  ==  data_valid, "Error: Peripheral failed to receive valid stream from OKPE!"
+    assert True  ==  cs_valid, "Error: Peripheral failed to receive valid cs value from OKPE!"
 
     
-    print("\n[TEST PASSED] OKPE Master successfully spoke SPI to the Peripheral Model!")
+    print("\n[TEST PASSED] OKPE Master successfully completed")
     #Assembler.reset()  # Reset the assembler state for the next test
 

@@ -494,6 +494,10 @@ class OKPE2Assembler:
         lines = []
         for addr, (word, comment, _) in enumerate(self.words):
             if include_comments:
+                matching_labels = [label for label, label_addr in self.labels.items() if label_addr == addr]
+                if matching_labels:
+                    label_comment = " ".join(f"{label}:" for label in matching_labels)
+                    lines.append(f"// {label_comment}")
                 lines.append(f"{word:04X} // [0x{addr:02X}] {comment}")
             else:
                 lines.append(f"{word:04X}")

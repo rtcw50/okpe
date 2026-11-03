@@ -20,7 +20,7 @@ class PythonSimBus(PinBus):
         try:
             val =  int(self.pe.gpio_pads[pin_idx])
         except ValueError:
-            print (f"Pin {pin_idx} is {self.pe.gpio_pads[pin_idx]}")
+            print (f"ValueError: [{self.pe.cycle}]: Pin {pin_idx} is {self.pe.gpio_pads[pin_idx]}")
             return False
         return val
         
@@ -29,7 +29,7 @@ class PythonSimBus(PinBus):
         self.pe.gpio_pads[pin_idx] = str(val)
         
     def step_cycle(self):
-        self.pe.step_system_cycle()
+        self.pe.step_cycle()
 
     def get_pe(self):
         return self.pe
