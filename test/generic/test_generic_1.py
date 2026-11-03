@@ -72,12 +72,14 @@ start_frame:
     # 3. Automated Assertions
     # p0 is the SCLK pin of a CONST segment
     p0_data_stream = periph.get_pinbuf_value(0)
-    data_valid = (p0_data_stream & 0b100100100100100100100100100100100100100100
-) == 0b100100100100100100100100100100100100100100
-    cs_valid = periph.get_pinbuf_value(1) == 0b10000000000000000000000000000000000000000000 
+    data_valid = (p0_data_stream & 0b001010101010101010101010101010
+) == 0b001010101010101010101010101010
+    cs_valid = periph.get_pinbuf_value(1) == 0b100000000000000000000000000001
+  
  
     #print (f"{p0_data_stream.bit_length()}")
-    #print (f"{p0_data_stream:#b}")
+    print (f"{p0_data_stream:#b}")
+    print (f"{periph.get_pinbuf_value(1):#b}")
 
         # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: Engine never asserted pe_done!"
@@ -88,5 +90,5 @@ start_frame:
 
     
     print("\n[TEST PASSED] OKPE Master successfully completed")
-    #Assembler.reset()  # Reset the assembler state for the next test
+    asm.reset()  # Reset the assembler state for the next test
 

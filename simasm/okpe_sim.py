@@ -49,24 +49,34 @@ class OKPE2Simulator:
         # Runtime Working Registers
         self.state = self.STATE_IDLE
         self.boot_idx = 0
-        self.cur_pc = 0           # Current executing PC 
+        self.cur_pc = 0           # Current executing PC
         self.seg_pc = 4           # 5-bit Descriptor PC (Words 0..31)
         self.cur_seg = 0          # Latched 16-bit Segment Descriptor
         self.tick_cnt = 0         # 7-bit remaining ticks in current segment
         self.bit_cnt = 0          # 3-bit sub-byte counter (0..7)
         self.tx_sr = 0            # 8-bit TX Shift Register
         self.rx_sr = 0            # 8-bit RX Shift Register
+        self.tx_hold = 0          # 8-bit TX Holding Register (Prefetched byte)
+        self.tx_hold_valid = False
+        self.rx_hold = 0          # 8-bit RX Holding Register
         self.tx_ptr = 0           # 5-bit TX Buffer byte index (0..31)
         self.rx_ptr = 0           # 5-bit RX Buffer byte index (0..31)
         self.loop_cnt = 0         # 4-bit loop counter for JMP_CNT
         self.loop_active = False
-        self.pe_done = 0          # 1-cycle completion strobe
+        self.branch_taken = 0       # True if last JMP_CNT or JMP_AL was taken
+
+        # Host Interface Status & Strobe Signals
+        self.pe_busy = 0          # High when state != STATE_IDLE
+        self.pe_done = 0          # Completion strobe (NOTIFY=1)
+        self.tx_buf_half = 0      # Current TX_PTR[4] (0=Lower 16B, 1=Upper 16B)
+        self.rx_buf_half = 0      # Current RX_PTR[4] (0=Lower 16B, 1=Upper 16B)
+        self.tx_half_strobe = 0   # 1-cycle strobe when TX crosses 16B boundary
+        self.rx_half_strobe = 0   # 1-cycle strobe when RX crosses 16B boundary
 
         # Fractional Baud Divider State (runs at 2x baud rate for Phase 0 / Phase 1)
         self.div_int_cnt = 1
         self.div_frac_acc = 0
         self.baud_phase = 0       # 0 = First half-tick (leading edge), 1 = Second half-tick (trailing edge)
-        self.seg_first_half = False
 
         # GPIO Pad State (8 pins)
         # Internal drive enable (oe) and output value (out) per pin
@@ -109,13 +119,13 @@ class OKPE2Simulator:
             word_idx += 1
         self.booted = False
 
-    # List of 16-bit integers (0..65535) to load into Unified RAM[0x00..0x3F]
-    def load_int_list(self, int_list: List[str]):
+    def load_int_list(self, int_list: List[int]):
+        """Loads a list of 16-bit integers (0..65535) into Unified RAM[0x00..0x3F]."""
         word_idx = 0
         for word in int_list:
             if word_idx >= self.DESC_MAX_WORDS:
                 raise ValueError(f"List length exceeds {self.DESC_MAX_WORDS} descriptor words")
-            self.write_ram_word16(word_idx, word)
+            self.write_ram_word16(word_idx, int(word) & 0xFFFF)
             word_idx += 1
         self.booted = False
 
@@ -158,13 +168,68 @@ class OKPE2Simulator:
         return val
 
     def trigger_go(self, reconfig: bool = False):
-        """Host asserts GO to begin executing the segment descriptor sequence."""
+        """Host asserts pe_start (GO) to begin executing the segment descriptor sequence."""
         if reconfig or not self.booted:
             self.state = self.STATE_BOOT
             self.boot_idx = 0
         else:
             self.seg_pc = 4
             self.state = self.STATE_FETCH
+        self.pe_busy = 1
+
+    def trigger_abort(self):
+        """Host asserts pe_abort to immediately return the engine to IDLE."""
+        self.state = self.STATE_IDLE
+        self.pe_busy = 0
+        self.cs_n_out = 1
+        self.sclk_out = self.cpol
+        self.data_oe = [0, 0, 0, 0]
+        self.tx_hold_valid = False
+
+    # -------------------------------------------------------------------------
+    # Holding Register & Ping-Pong Pointer Helpers
+    # -------------------------------------------------------------------------
+    def _set_tx_ptr(self, new_ptr: int, check_strobe: bool = True):
+        old_half = (self.tx_ptr >> 4) & 1
+        self.tx_ptr = new_ptr & self.BUF_MASK
+        new_half = (self.tx_ptr >> 4) & 1
+        self.tx_buf_half = new_half
+        if check_strobe and (new_half != old_half):
+            self.tx_half_strobe = 1
+
+    def _set_rx_ptr(self, new_ptr: int, check_strobe: bool = True):
+        old_half = (self.rx_ptr >> 4) & 1
+        self.rx_ptr = new_ptr & self.BUF_MASK
+        new_half = (self.rx_ptr >> 4) & 1
+        self.rx_buf_half = new_half
+        if check_strobe and (new_half != old_half):
+            self.rx_half_strobe = 1
+
+    def _prefetch_tx_hold(self):
+        """Pre-reads the next byte from TX_BUF into TX_HOLD while TX_SR is shifting."""
+        self.tx_hold = self.ram[self.TX_BUF_BASE + self.tx_ptr]
+        self.tx_hold_valid = True
+        self._set_tx_ptr(self.tx_ptr + 1, check_strobe=True)
+
+    def _load_tx_sr(self, remaining_ticks: int, lanes: int):
+        """Loads TX_SR from TX_HOLD (or directly from TX_BUF on initial load) and prefetches."""
+        if not self.tx_hold_valid:
+            self.tx_sr = self.ram[self.TX_BUF_BASE + self.tx_ptr]
+            self._set_tx_ptr(self.tx_ptr + 1, check_strobe=True)
+        else:
+            self.tx_sr = self.tx_hold
+            self.tx_hold_valid = False
+
+        # If this DATA_SEG will need another byte after this one (more than 8 bits left),
+        # prefetch the next byte into TX_HOLD immediately!
+        if remaining_ticks * lanes > 8:
+            self._prefetch_tx_hold()
+
+    def _commit_rx_byte(self, byte_val: int):
+        """Transfers completed RX byte through RX_HOLD into RX_BUF[RX_PTR]."""
+        self.rx_hold = byte_val & 0xFF
+        self.ram[self.RX_BUF_BASE + self.rx_ptr] = self.rx_hold
+        self._set_rx_ptr(self.rx_ptr + 1, check_strobe=True)
 
     # -------------------------------------------------------------------------
     # Pad Resolution (Push-Pull, Open-Drain, High-Z, and External Drivers)
@@ -309,7 +374,7 @@ class OKPE2Simulator:
                 self.rx_sr = ((self.rx_sr >> 4) | (nib << 4)) & 0xFF
 
     # -------------------------------------------------------------------------
-    # Segment Setup & Execution
+    # Segment Setup & Zero-Cycle Prefetch Execution
     # -------------------------------------------------------------------------
     def decode_preamble_word(self, idx: int, word: int):
         if idx == 0:
@@ -330,19 +395,23 @@ class OKPE2Simulator:
             self.cs_n_out = 1
         elif idx == 3:
             self.cfg_rsvd = word
-            self.tx_ptr = 0
-            self.rx_ptr = 0
+            self._set_tx_ptr(0, check_strobe=False)
+            self._set_rx_ptr(0, check_strobe=False)
+            self.tx_hold_valid = False
             self.seg_pc = 4
             self.booted = True
 
     def start_segment(self, seg_word: int):
-        """Decodes CUR_SEG during STATE_FETCH and prepares STATE_RUN."""
-        logging.info(f" DECODE")
+        """
+        Decodes a 16-bit segment descriptor and transitions directly to STATE_RUN
+        (or resolves zero-cycle control-flow jumps/loops immediately).
+        """
+        self.cur_seg = seg_word
         seg_type = (seg_word >> 14) & 0b11
 
         # Type 11: CTRL_SEG
         if seg_type == 0b11:
-            logging.info(f" {self.cur_pc:#04X}: CTRL_SEG")
+            logging.info(f" {self.cur_pc:#04X}: CTRL_SEG (0x{seg_word:04X})")
             ctrl_op = (seg_word >> 12) & 0b11
 
             if ctrl_op in (0b00, 0b01, 0b10):
@@ -350,36 +419,49 @@ class OKPE2Simulator:
                 rst_tx = (seg_word >> 10) & 1
                 rst_rx = (seg_word >> 9) & 1
                 if rst_tx:
-                    self.tx_ptr = 0
+                    self._set_tx_ptr(0, check_strobe=False)
+                    self.tx_hold_valid = False
                 if rst_rx:
-                    self.rx_ptr = 0
+                    self._set_rx_ptr(0, check_strobe=False)
 
                 if ctrl_op == 0b00:  # DONE / HALT
+                    # DONE returns CS_N to 1, SCLK to CPOL idle, and disables DATA OE
+                    self.cs_n_out = 1
+                    self.sclk_out = self.cpol
+                    self.data_oe = [0, 0, 0, 0]
                     if notify:
                         self.pe_done = 1
                     self.state = self.STATE_IDLE
-                elif ctrl_op == 0b01:  # JMP_AL
+                    return
+                elif ctrl_op == 0b01:  # JMP_AL / GOTO
                     if notify:
                         self.pe_done = 1
+                    self.branch_taken = 1
                     self.seg_pc = seg_word & 0x1F
-                    self.state = self.STATE_FETCH
-                elif ctrl_op == 0b10:  # JMP_CNT
+                    # Prefetch & start target segment immediately (zero dead cycles)
+                    self.fetch_and_start_next()
+                    return
+                elif ctrl_op == 0b10:  # JMP_CNT / LOOP
+                    # <count> is encoded as count - 1 (0..15 -> 1..16 jumps)
                     count_reload = ((seg_word >> 5) & 0xF) + 1
                     target = seg_word & 0x1F
                     if not self.loop_active:
                         self.loop_cnt = count_reload - 1
                         self.loop_active = True
+                        self.branch_taken = 1
                         self.seg_pc = target
                     else:
                         if self.loop_cnt > 0:
                             self.loop_cnt -= 1
+                            self.branch_taken = 1
                             self.seg_pc = target
                         else:
                             self.loop_active = False
                             if notify:
                                 self.pe_done = 1
-                    self.state = self.STATE_FETCH
-
+                    # Prefetch & start target (or fallthrough) segment immediately
+                    self.fetch_and_start_next()
+                    return
             elif ctrl_op == 0b11:  # GPIO_WR
                 oe = (seg_word >> 11) & 1
                 val = (seg_word >> 10) & 1
@@ -388,7 +470,7 @@ class OKPE2Simulator:
                 self.aux_gpio_oe[pin_idx] = oe
                 self.aux_gpio_out[pin_idx] = val
                 if ticks == 0:
-                    self.state = self.STATE_FETCH
+                    self.fetch_and_start_next()
                 else:
                     self.tick_cnt = ticks
                     self.baud_phase = 0
@@ -402,7 +484,7 @@ class OKPE2Simulator:
         self.baud_phase = 0
 
         if seg_type == 0b00:  # CONST_SEG
-            logging.info(f" {self.cur_pc:#04X}: CONST_SEG")
+            logging.info(f" {self.cur_pc:#04X}: CONST_SEG (0x{seg_word:04X})")
             oe = (seg_word >> 11) & 1
             pin_val = (seg_word >> 7) & 0xF
             self.tick_cnt = (seg_word & 0x7F) + 1
@@ -412,20 +494,18 @@ class OKPE2Simulator:
             self.state = self.STATE_RUN
 
         elif seg_type == 0b01:  # DATA_SEG
-            logging.info(f" {self.cur_pc:#04X}: DATA_SEG")
+            logging.info(f" {self.cur_pc:#04X}: DATA_SEG (0x{seg_word:04X})")
             dir_mode = (seg_word >> 10) & 0b11
             lanes_enc = (seg_word >> 8) & 0b11
             lanes = {0: 1, 1: 2, 2: 4}.get(lanes_enc, 1)
             self.tick_cnt = (seg_word & 0x7F) + 1
             self.bit_cnt = 0
             self.rx_sr = 0
+            self.tx_hold_valid = False
 
             # Configure DATA[3:0] Output Enables
             self.data_oe = [0, 0, 0, 0]
-            if dir_mode == 0b01:  # TX Only
-                for i in range(lanes):
-                    self.data_oe[i] = 1
-            elif dir_mode == 0b10:  # Full-Duplex TXRX
+            if dir_mode in (0b01, 0b10):  # TX Only or Full-Duplex TXRX
                 for i in range(lanes):
                     self.data_oe[i] = 1
             elif dir_mode == 0b11:  # JTAG (DATA0=TDI Out, DATA1=TDO In, DATA2=TMS=0 Out)
@@ -433,37 +513,36 @@ class OKPE2Simulator:
                 self.data_oe[2] = 1
                 self.data_out[2] = 0
 
-            # Load initial TX byte from Unified RAM TX_BUF
+            # Load initial TX byte via holding register pipeline
             if dir_mode in (0b01, 0b10, 0b11):
-                self.tx_sr = self.ram[self.TX_BUF_BASE + self.tx_ptr]
-                self.tx_ptr = (self.tx_ptr + 1) & self.BUF_MASK
+                self._load_tx_sr(self.tick_cnt, lanes)
                 if self.cpha == 0 or not clk_en:
                     self.drive_tx_lanes(lanes)
 
             self.state = self.STATE_RUN
 
         elif seg_type == 0b10:  # WAIT_SEG
-            logging.info(f" {self.cur_pc:#04X}: DATA_SEG")
+            logging.info(f" {self.cur_pc:#04X}: WAIT_SEG (0x{seg_word:04X})")
             oe = (seg_word >> 11) & 1
             if not oe:
                 self.data_oe = [0, 0, 0, 0]
             self.tick_cnt = seg_word & 0x7F  # 0 = infinite wait, 1..127 = timeout
             self.state = self.STATE_RUN
 
-    def finish_segment(self):
-        """Called at the end of STATE_RUN to resolve a following CTRL_SEG in the same cycle."""
+    def fetch_and_start_next(self):
+        """Fetches the descriptor at seg_pc and starts it in the same cycle (prefetch pipeline)."""
         next_seg = self.read_ram_word16(self.seg_pc)
-        next_type = (next_seg >> 14) & 0b11
-        ctrl_op = (next_seg >> 12) & 0b11
+        self.cur_pc = self.seg_pc
+        self.seg_pc = (self.seg_pc + 1) & 0x1F
+        self.start_segment(next_seg)
 
-        # If the next descriptor is DONE (00), JMP_AL (01), or JMP_CNT/LOOP (10),
-        # execute it immediately so we don't spend a STATE_FETCH cycle on it.
-        if next_type == 0b11 and ctrl_op in (0b00, 0b01, 0b10):
-            self.cur_pc = self.seg_pc
-            self.seg_pc = (self.seg_pc + 1) & 0x1F
-            self.start_segment(next_seg)
-        else:
-            self.state = self.STATE_FETCH      
+    def finish_segment(self):
+        """
+        Called at the end of the final tick in STATE_RUN.
+        Because the next descriptor was prefetched during STATE_RUN, we transition
+        directly into the next segment with zero dead fetch cycles.
+        """
+        self.fetch_and_start_next()
         return self.state
 
     def step_run_segment_half_tick(self):
@@ -479,7 +558,7 @@ class OKPE2Simulator:
                 self.baud_phase = 0
                 self.tick_cnt -= 1
                 if self.tick_cnt <= 0:
-                    self.state = self.finish_segment()
+                    self.finish_segment()
             return
 
         # WAIT_SEG
@@ -488,7 +567,7 @@ class OKPE2Simulator:
             pin_idx = (self.cur_seg >> 7) & 0x7
             if self.sample_pin(pin_idx) == pol:
                 self.sclk_out = self.cpol
-                self.state = self.finish_segment()
+                self.finish_segment()
                 return
             if self.baud_phase == 0:
                 if clk_en:
@@ -501,7 +580,7 @@ class OKPE2Simulator:
                 if self.tick_cnt > 0:
                     self.tick_cnt -= 1
                     if self.tick_cnt == 0:
-                        self.state = self.finish_segment()
+                        self.finish_segment()
             return
 
         # CONST_SEG (00)
@@ -516,7 +595,7 @@ class OKPE2Simulator:
                 self.baud_phase = 0
                 self.tick_cnt -= 1
                 if self.tick_cnt <= 0:
-                    self.state = self.finish_segment()
+                    self.finish_segment()
             return
 
         # DATA_SEG (01)
@@ -563,21 +642,19 @@ class OKPE2Simulator:
                 if self.bit_cnt >= 8:
                     self.bit_cnt = 0
                     if rx_en:
-                        self.ram[self.RX_BUF_BASE + self.rx_ptr] = self.rx_sr
-                        self.rx_ptr = (self.rx_ptr + 1) & self.BUF_MASK
+                        self._commit_rx_byte(self.rx_sr)
                         self.rx_sr = 0
                     if tx_en and self.tick_cnt > 0:
-                        self.tx_sr = self.ram[self.TX_BUF_BASE + self.tx_ptr]
-                        self.tx_ptr = (self.tx_ptr + 1) & self.BUF_MASK
+                        # Parallel-load TX_SR from TX_HOLD and prefetch next byte if needed
+                        self._load_tx_sr(self.tick_cnt, lanes)
 
                 # Check if Segment is Complete
                 if self.tick_cnt <= 0:
                     if rx_en and self.bit_cnt > 0:
                         # Flush partial byte (e.g. 5-bit JTAG or 7-bit I2C) to RX_BUF
-                        self.ram[self.RX_BUF_BASE + self.rx_ptr] = self.rx_sr
-                        self.rx_ptr = (self.rx_ptr + 1) & self.BUF_MASK
+                        self._commit_rx_byte(self.rx_sr)
                         self.bit_cnt = 0
-                    self.state = self.finish_segment()
+                    self.finish_segment()
                 else:
                     # Prepare next bit on DATA lines for CPHA=0 (or async CLK=0)
                     if tx_en and (self.cpha == 0 or not clk_en):
@@ -591,9 +668,12 @@ class OKPE2Simulator:
     def step_cycle(self):
         """Advances the simulation by one system clock cycle."""
         self.pe_done = 0
+        self.branch_taken = 0
+        self.tx_half_strobe = 0
+        self.rx_half_strobe = 0
 
         if self.state == self.STATE_BOOT:
-            logging.info(f"{self.cycle}: STATE_BOOT")
+            logging.info(f"{self.cycle}: STATE_BOOT (word {self.boot_idx})")
             word = self.read_ram_word16(self.boot_idx)
             self.decode_preamble_word(self.boot_idx, word)
             self.boot_idx += 1
@@ -602,16 +682,14 @@ class OKPE2Simulator:
 
         elif self.state == self.STATE_FETCH:
             logging.info(f"{self.cycle}: STATE_FETCH")
-            self.cur_seg = self.read_ram_word16(self.seg_pc)
-            self.cur_pc = self.seg_pc
-            self.seg_pc = (self.seg_pc + 1) & 0x1F
-            self.start_segment(self.cur_seg)
+            self.fetch_and_start_next()
 
         elif self.state == self.STATE_RUN:
             logging.info(f"{self.cycle}: STATE_RUN")
             if self.step_baud_divider():
                 self.step_run_segment_half_tick()
 
+        self.pe_busy = 0 if self.state == self.STATE_IDLE else 1
         self.resolve_pads()
         self.record_vcd_snapshot()
         self.cycle += 1
@@ -635,13 +713,22 @@ class OKPE2Simulator:
             "cur_pc": self.cur_pc,
             "seg_pc": self.seg_pc,
             "cur_seg": self.cur_seg,
+            "loop_cnt": self.loop_cnt,
+            "branch_taken": self.branch_taken,
             "tick_cnt": self.tick_cnt,
             "bit_cnt": self.bit_cnt,
             "tx_sr": self.tx_sr,
             "rx_sr": self.rx_sr,
+            "tx_hold": self.tx_hold,
+            "rx_hold": self.rx_hold,
             "tx_ptr": self.tx_ptr,
             "rx_ptr": self.rx_ptr,
+            "pe_busy": self.pe_busy,
             "pe_done": self.pe_done,
+            "tx_buf_half": self.tx_buf_half,
+            "rx_buf_half": self.rx_buf_half,
+            "tx_half_strobe": self.tx_half_strobe,
+            "rx_half_strobe": self.rx_half_strobe,
             "gpio": list(self.gpio_pads),
         }
         self.vcd_history.append((self.cycle, snap))
@@ -654,19 +741,30 @@ class OKPE2Simulator:
             f.write("$timescale\n  1ns\n$end\n")
             f.write("$scope module okpe2_tb $end\n")
 
-            # Internal Signals
+            # Internal Sequencer & Datapath Signals
             f.write("$var wire 2 ! state [1:0] $end\n")
-            f.write("$var wire 1 ^ engine_clock  $end\n")
+            f.write("$var wire 1 ^ engine_clock $end\n")
             f.write("$var wire 5 ~ cur_pc [4:0] $end\n")
             f.write("$var wire 5 \" seg_pc [4:0] $end\n")
             f.write("$var wire 16 # cur_seg [15:0] $end\n")
+            f.write("$var wire 4 = loop_cnt [3:0] $end\n")
+            f.write("$var wire 1 > branch_taken $end\n")
             f.write("$var wire 7 $ tick_cnt [6:0] $end\n")
             f.write("$var wire 3 % bit_cnt [2:0] $end\n")
             f.write("$var wire 8 & tx_sr [7:0] $end\n")
             f.write("$var wire 8 ' rx_sr [7:0] $end\n")
+            f.write("$var wire 8 [ tx_hold [7:0] $end\n")
+            f.write("$var wire 8 ] rx_hold [7:0] $end\n")
             f.write("$var wire 5 ( tx_ptr [4:0] $end\n")
             f.write("$var wire 5 ) rx_ptr [4:0] $end\n")
+
+            # Host Control & Status Signals
+            f.write("$var wire 1 + pe_busy $end\n")
             f.write("$var wire 1 * pe_done $end\n")
+            f.write("$var wire 1 , tx_buf_half $end\n")
+            f.write("$var wire 1 - rx_buf_half $end\n")
+            f.write("$var wire 1 . tx_half_strobe $end\n")
+            f.write("$var wire 1 / rx_half_strobe $end\n")
 
             # 8 Physical GPIO Pads
             gpio_ids = [chr(ord("A") + i) for i in range(8)]
@@ -684,13 +782,17 @@ class OKPE2Simulator:
                 if prev is None or snap["state"] != prev["state"]:
                     f.write(f"b{snap['state']:02b} !\n")
                 if prev is None or snap["engine_clock"] != prev["engine_clock"]:
-                    f.write(f"b{snap['engine_clock']:02b} ^\n")
+                    f.write(f"{snap['engine_clock']}^\n")
                 if prev is None or snap["cur_pc"] != prev["cur_pc"]:
                     f.write(f"b{snap['cur_pc']:05b} ~\n")
                 if prev is None or snap["seg_pc"] != prev["seg_pc"]:
                     f.write(f"b{snap['seg_pc']:05b} \"\n")
                 if prev is None or snap["cur_seg"] != prev["cur_seg"]:
                     f.write(f"b{snap['cur_seg']:016b} #\n")
+                if prev is None or snap["loop_cnt"] != prev["loop_cnt"]:
+                  f.write(f"b{snap['loop_cnt'] & 0xF:04b} =\n")
+                if prev is None or snap["branch_taken"] != prev["branch_taken"]:
+                  f.write(f"{snap['branch_taken']}>\n")
                 if prev is None or snap["tick_cnt"] != prev["tick_cnt"]:
                     f.write(f"b{snap['tick_cnt'] & 0x7F:07b} $\n")
                 if prev is None or snap["bit_cnt"] != prev["bit_cnt"]:
@@ -699,12 +801,27 @@ class OKPE2Simulator:
                     f.write(f"b{snap['tx_sr']:08b} &\n")
                 if prev is None or snap["rx_sr"] != prev["rx_sr"]:
                     f.write(f"b{snap['rx_sr']:08b} '\n")
+                if prev is None or snap["tx_hold"] != prev["tx_hold"]:
+                    f.write(f"b{snap['tx_hold']:08b} [\n")
+                if prev is None or snap["rx_hold"] != prev["rx_hold"]:
+                    f.write(f"b{snap['rx_hold']:08b} ]\n")
                 if prev is None or snap["tx_ptr"] != prev["tx_ptr"]:
                     f.write(f"b{snap['tx_ptr']:05b} (\n")
                 if prev is None or snap["rx_ptr"] != prev["rx_ptr"]:
                     f.write(f"b{snap['rx_ptr']:05b} )\n")
+
+                if prev is None or snap["pe_busy"] != prev["pe_busy"]:
+                    f.write(f"{snap['pe_busy']}+\n")
                 if prev is None or snap["pe_done"] != prev["pe_done"]:
                     f.write(f"{snap['pe_done']}*\n")
+                if prev is None or snap["tx_buf_half"] != prev["tx_buf_half"]:
+                    f.write(f"{snap['tx_buf_half']},\n")
+                if prev is None or snap["rx_buf_half"] != prev["rx_buf_half"]:
+                    f.write(f"{snap['rx_buf_half']}-\n")
+                if prev is None or snap["tx_half_strobe"] != prev["tx_half_strobe"]:
+                    f.write(f"{snap['tx_half_strobe']}.\n")
+                if prev is None or snap["rx_half_strobe"] != prev["rx_half_strobe"]:
+                    f.write(f"{snap['rx_half_strobe']}/\n")
 
                 for i, gid in enumerate(gpio_ids):
                     if prev is None or snap["gpio"][i] != prev["gpio"][i]:
@@ -713,37 +830,34 @@ class OKPE2Simulator:
                 prev = snap
 
 
-def setup_logging(log_target: str|None) -> None:
+def setup_logging(log_target: Optional[str]) -> None:
     """Configures the root logger based on the command line flag."""
     if log_target is None:
-        # Logging is entirely disabled (sends all logs to a black hole)
         logging.getLogger().addHandler(logging.NullHandler())
         return
 
-    # Basic formatting configuration for our logs
     log_format = "[%(levelname)s] %(message)s"
-    
-    if log_target == 'stdout':
-        # Direct logs to standard output instead of a file
+
+    if log_target == "stdout":
         logging.basicConfig(
             level=logging.INFO,
             format=log_format,
-            stream=sys.stdout
+            stream=sys.stdout,
         )
     else:
-        # Direct logs to a specified file path
         logging.basicConfig(
             level=logging.INFO,
             format=log_format,
             filename=log_target,
-            filemode='a'  # Appends to the file if it already exists
-        )    
+            filemode="a",
+        )
+
 
 def main():
     parser = argparse.ArgumentParser(description="OKPE2 Cycle-Accurate Simulator")
     parser.add_argument("hexfile", help="Input .hex file generated by okpe_asm.py")
     parser.add_argument("-v", "--vcd", default="okpe2.vcd", help="Output VCD filename (default: okpe2.vcd)")
-    parser.add_argument('-l', '--log', nargs='?', const='stdout', default=None, help="Enable logging: --log FILE | --log")
+    parser.add_argument("-l", "--log", nargs="?", const="stdout", default=None, help="Enable logging: --log FILE | --log")
     parser.add_argument("--tx", nargs="*", default=[], help="Hex bytes to preload into TX_BUF (e.g. --tx 0x55 0xAA)")
     parser.add_argument("--rx-len", type=int, default=4, help="Number of RX_BUF bytes to print after completion")
     parser.add_argument("--max-cycles", type=int, default=50000, help="Maximum system clock cycles to simulate")

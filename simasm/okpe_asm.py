@@ -490,6 +490,12 @@ class OKPE2Assembler:
 
         return binary_words
 
+    def reset(self):
+        self.macros.clear()
+        self.labels.clear()
+        self.statements.clear()
+        self.words.clear()
+
     def format_hex_output(self, include_comments: bool = True) -> str:
         lines = []
         for addr, (word, comment, _) in enumerate(self.words):

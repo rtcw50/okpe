@@ -155,6 +155,13 @@ While in RUN_SEG, the engine steps on every baud tick from the fractional clock 
 The configuration words (preamble), segment descriptors, and 
 TX,RX FIFOs share a single memory-mapped byte-addressable block. 
 
+The unified address space is a host-visible mapping and does not
+constrain the PE's internal data paths. 
+
+Descriptor fetch and TX_SR/RX_SR transfers use independent memory ports driven by independent pointers; neither access can be delayed by the other, and both may proceed in the same system clock cycle. Each path may independently stall the engine: an empty TX_FIFO at DATA_SEG entry, or a descriptor unavailable at a segment boundary, each hold the pins and advance no protocol time. The descriptor path never stalls on FIFO state, and the FIFO path never stalls on fetch latency.
+
+
+
 | Byte Address | 16-bit Word Addr | Region Name | Description |
 | :--- | :--- | :--- | :--- |
 | 0x00 .. 0x07 | Word 0x00 .. 0x03 | Config Preamble | 4-word hardware configuration (CFG_CLK, CFG_PINS, CFG_PINMUX, RESERVED) |
@@ -162,6 +169,60 @@ TX,RX FIFOs share a single memory-mapped byte-addressable block.
 | 0x40 .. 0x5F | (Byte/Word R/W) | TX_BUF (32 Bytes) | Transmit byte buffer indexed by TX_PTR[4:0] (0..31) |
 | 0x60 .. 0x7F | (Byte/Word R/W) | RX_BUF (32 Bytes) | Receive byte buffer indexed by RX_PTR[4:0] (0..31) |
 
+
+## Host Interface & Memory Architecture
+
+### Unified Memory Map (128 Bytes)
+
+OKPE2 presents a simple 128-byte byte-addressable memory map to the Host CPU, divided into three regions:
+
+| Byte Address | Size | Name | Description |
+| :--- | :--- | :--- | :--- |
+| `0x00 .. 0x3F` | 64 Bytes | `DESC_RAM` | 32 x 16-bit words: 4 Config Preamble words (`0x00..0x03`) + 28 Segment Descriptors (`0x04..0x1F`). |
+| `0x40 .. 0x5F` | 32 Bytes | `TX_BUF` | Transmit data buffer, indexed by the 5-bit `TX_PTR` (`0..31`). |
+| `0x60 .. 0x7F` | 32 Bytes | `RX_BUF` | Receive data buffer, indexed by the 5-bit `RX_PTR` (`0..31`). |
+
+Because `TX_BUF` and `RX_BUF` are memory-mapped, the Host CPU can write or read payload data using single-byte, 16-bit half-word, or 32-bit word accesses.
+
+### Hardware Data Path & Holding Registers
+
+To guarantee continuous, gapless bit streaming across segment and byte boundaries without stalling the serial clock (`SCLK`), OKPE2 uses a two-stage pipeline:
+
+1. **Descriptor Prefetch Pipeline:**
+   * While the current segment executes in the `RUN` state, the sequencer prefetches the next 16-bit descriptor into a shadow buffer on the final cycle of the final tick.
+   * Back-to-back waveform segments (`CONST_SEG`, `DATA_SEG`, `WAIT_SEG`, `GPIO_WR`) transition with zero dead cycles between segments.
+
+2. **Byte Holding Registers (`TX_HOLD` / `RX_HOLD`):**
+   * An 8-bit `TX_HOLD` register sits between `TX_BUF` and the 8-bit shift register (`TX_SR`).
+   * While `TX_SR` actively shifts out the current byte (`BIT_CNT = 0..7`), the hardware pre-reads `TX_BUF[TX_PTR]` into `TX_HOLD` and increments `TX_PTR`.
+   * On the clock edge where the 8th bit finishes shifting, `TX_SR` parallel-loads the next byte directly from `TX_HOLD` in a single cycle, ensuring zero delay between the 8th and 9th bits.
+   * Similarly, when `RX_SR` completes a byte, it transfers the completed byte into `RX_HOLD` to be written to `RX_BUF[RX_PTR]` while `RX_SR` immediately begins sampling the next incoming bit.
+
+### Continuous Streaming (Ping-Pong Buffer Mode)
+
+`TX_PTR` and `RX_PTR` are 5-bit binary counters (`0..31`) that automatically wrap around from `31` (`0x1F`) to `0` (`0x00`) when incremented, unless explicitly reset by a `CTRL_SEG` (`RST_TX` / `RST_RX`).
+
+To support gapless transfers larger than 32 bytes (e.g., 64-byte QSPI flash bursts or long display frames), OKPE2 exposes **Half-Buffer Watermark** signals derived directly from the MSB (Bit 4) of `TX_PTR` and `RX_PTR`:
+
+* **Lower Half (`PTR[4] == 0`):** Engine is accessing bytes `0..15`. The Upper Half (`16..31`) is free for the Host to refill or read.
+* **Upper Half (`PTR[4] == 1`):** Engine is accessing bytes `16..31`. The Lower Half (`0..15`) is free for the Host to refill or read.
+
+Whenever `TX_PTR[4]` or `RX_PTR[4]` toggles (crossing the 16-byte boundary at index 16 or wrapping at index 0), OKPE2 pulses a status strobe (`tx_half_strobe` / `rx_half_strobe`), giving the Host 16 full bytes of serial transmission time to service the inactive half of the buffer before the pointer wraps around.
+
+### Host Control & Status Signals
+
+At the hardware module boundary, the Host interacts with OKPE2 via the following control and status signals:
+
+| Signal | Direction | Description |
+| :--- | :--- | :--- |
+| `pe_start` | Host $\rightarrow$ PE | Pulse high for 1 system clock to load the 4-word preamble and begin execution at `PC = 4`. |
+| `pe_abort` | Host $\rightarrow$ PE | Forces the engine back to `IDLE`, deasserts `CS_N`, and parks `SCLK`. |
+| `pe_busy` | PE $\rightarrow$ Host | High whenever the engine is actively executing (`BOOT`, `FETCH`, or `RUN` states). |
+| `pe_done` | PE $\rightarrow$ Host | Strobe asserted for 1 engine tick when a `CTRL_SEG` with `NOTIFY=1` completes. |
+| `tx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `TX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |
+| `rx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `RX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |
+| `tx_buf_half` | PE $\rightarrow$ Host | Current value of `TX_PTR[4]` (`0` = PE in lower 16B, `1` = PE in upper 16B). |
+| `rx_buf_half` | PE $\rightarrow$ Host | Current value of `RX_PTR[4]` (`0` = PE in lower 16B, `1` = PE in upper 16B). |
 ## Segment Descriptors
 
 1. CONST_SEG (Constant / Preamble Segment): Drive VAL (0, 1, or Hi-Z) onto selected pins and run for N clock ticks.
