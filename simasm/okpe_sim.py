@@ -74,6 +74,7 @@ class OKPE2Simulator:
         self.rx_half_strobe = 0   # 1-cycle strobe when RX crosses 16B boundary
 
         # Fractional Baud Divider State (runs at 2x baud rate for Phase 0 / Phase 1)
+        self.cur_full_period = 2
         self.div_int_cnt = 1
         self.div_frac_acc = 0
         self.baud_phase = 0       # 0 = First half-tick (leading edge), 1 = Second half-tick (trailing edge)
@@ -305,18 +306,29 @@ class OKPE2Simulator:
     # -------------------------------------------------------------------------
     # Baud Clock Divider (Emits 2 half-ticks per baud period)
     # -------------------------------------------------------------------------
-    def step_baud_divider(self) -> bool:
-        """Returns True when a half-period tick fires."""
-        self.div_int_cnt -= 1
-        if self.div_int_cnt <= 0:
-            int_prescaler = max(1, (self.cfg_clk >> 8) & 0xFF)
-            frac_prescaler = self.cfg_clk & 0xFF
+    def _load_next_half_period(self, next_phase: int):
+        """Loads div_int_cnt for either Phase 0 (first half) or Phase 1 (second half)."""
+        int_prescaler = max(1, (self.cfg_clk >> 8) & 0xFF)
+        frac_prescaler = self.cfg_clk & 0xFF
+
+        if next_phase == 0:
+            # Starting a new full baud tick (Phase 0): step fractional accumulator
             self.div_frac_acc += frac_prescaler
             carry = 1 if self.div_frac_acc >= 256 else 0
             self.div_frac_acc &= 0xFF
-            # Each full baud period has 2 half-ticks (Phase 0 and Phase 1)
-            half_period = max(1, (int_prescaler + carry) // 2)
-            self.div_int_cnt = half_period
+            self.cur_full_period = int_prescaler + carry
+            self.div_int_cnt = max(1, self.cur_full_period // 2)
+        else:
+            # Starting Phase 1 of the current baud tick: use the remainder of cur_full_period
+            first_half = max(1, self.cur_full_period // 2)
+            self.div_int_cnt = max(1, self.cur_full_period - first_half)
+
+    def step_baud_divider(self) -> bool:
+        """Returns True when the current half-period expires."""
+        self.div_int_cnt -= 1
+        if self.div_int_cnt <= 0:
+            # Current baud_phase just finished; load counter for the upcoming phase (1 - baud_phase)
+            self._load_next_half_period(1 - self.baud_phase)
             return True
         return False
 
@@ -682,6 +694,7 @@ class OKPE2Simulator:
 
         elif self.state == self.STATE_FETCH:
             logging.info(f"{self.cycle}: STATE_FETCH")
+            self._load_next_half_period(0)  # Reset baud divider for next segment
             self.fetch_and_start_next()
 
         elif self.state == self.STATE_RUN:
@@ -709,6 +722,7 @@ class OKPE2Simulator:
     def record_vcd_snapshot(self):
         snap = {
             "state": self.state,
+            "cycle": self.cycle,
             "engine_clock": self.baud_phase,
             "cur_pc": self.cur_pc,
             "seg_pc": self.seg_pc,
@@ -743,6 +757,7 @@ class OKPE2Simulator:
 
             # Internal Sequencer & Datapath Signals
             f.write("$var wire 2 ! state [1:0] $end\n")
+            f.write("$var wire 32 - cycle [31:0] $end\n")
             f.write("$var wire 1 ^ engine_clock $end\n")
             f.write("$var wire 5 ~ cur_pc [4:0] $end\n")
             f.write("$var wire 5 \" seg_pc [4:0] $end\n")
@@ -781,6 +796,8 @@ class OKPE2Simulator:
                 f.write(f"#{cyc * ns_per_cycle}\n")
                 if prev is None or snap["state"] != prev["state"]:
                     f.write(f"b{snap['state']:02b} !\n")
+                if prev is None or snap["cycle"] != prev["cycle"]:
+                    f.write(f"b{snap['cycle']:02b} -\n")
                 if prev is None or snap["engine_clock"] != prev["engine_clock"]:
                     f.write(f"{snap['engine_clock']}^\n")
                 if prev is None or snap["cur_pc"] != prev["cur_pc"]:

@@ -140,6 +140,70 @@ While in RUN_SEG, the engine steps on every baud tick from the fractional clock 
       * If RX was active and BIT_CNT != 0 (a partial byte like 5 bits was received), flushes RX_SR[7:0] to RAM_BYTE[0x60 + RX_PTR++].
       * Moves back to FETCH_SEG!
 
+## System Block Diagram
+```
+
+                           HOST CPU / SYSTEM BUS
+              (Byte / Half-Word / Word Read & Write Interface)
+                                     │
+         ┌───────────────────────────┼───────────────────────────┐
+         │                           │                           │
+         ▼                           ▼                           ▼
+┌─────────────────┐         ┌─────────────────┐         ┌─────────────────┐
+│    DESC_RAM     │         │     TX_BUF      │         │     RX_BUF      │
+│  0x00 .. 0x3F   │         │  0x40 .. 0x5F   │         │  0x60 .. 0x7F   │
+│ (32x16b Words)  │         │   (32 Bytes)    │         │   (32 Bytes)    │
+└────────┬────────┘         └────────┬────────┘         └────────▲────────┘
+         │                           │◄── TX_PTR[4:0]            │◄── RX_PTR[4:0]
+         │ 16-bit Bus                ▼                           │
+         │                  ┌─────────────────┐         ┌────────┴────────┐
+         ├─────────────────►│  TX_HOLD (8b)   │         │  RX_HOLD (8b)   │
+         │ (Preamble Load)  └────────┬────────┘         └────────▲────────┘
+         ▼                           │ Parallel                  │ Parallel
+┌─────────────────┐                  ▼ Load                      │ Dump
+│ Static Config   │         ┌─────────────────┐         ┌────────┴────────┐
+│ memory          │         │   TX_SR (8b)    │         │   RX_SR (8b)    │
+│ • CFG_CLK       │         │ (1/2/4b Shift)  │         │ (1/2/4b Sample) │
+│ • CFG_PINS      │         └────────┬────────┘         └────────▲────────┘
+│ • CFG_PINMUX    │                  │                           │
+└────────┬────────┘                  │     ┌─────────────────────┘
+         │                           ▼     │
+         │        ┌────────────────────────┴─────────────────────┐
+         │        │        Prefetch Sequencer & Control FSM      │
+         │        │  • PC (5b), CUR_SEG (16b), NEXT_SEG Prefetch │
+         │        │  • TICK_CNT (7b), BIT_CNT (3b), LOOP_CNT (4b)│
+         │        └──────┬───────────────────────────────┬───────┘
+         │               │                               │
+         ▼               ▼                               ▼
+┌─────────────────────────────┐                 ┌─────────────────────────┐
+│  Fractional Baud Generator  │                 │   Host Control/Status   │
+│  • 8b Int + 8b Frac Divider │                 │  • pe_start / pe_abort  │
+│  • Phase 0 / Phase 1 Gen    │                 │  • pe_busy  / pe_done   │
+└────────────────┬────────────┘                 │  • tx/rx_half_strobe    │
+                 │                              │  • tx/rx_buf_half       │
+                 ▼                              └─────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                    8-Pin Crossbar & Pad Controller                      │
+│  • SCLK Gen (CPOL/CPHA), CS_N Gen, DATA[3:0] Lane Steering, GPIO_WR     │
+│  • Per-Pin Mode Control: Input (Hi-Z), Push-Pull, Open-Drain            │
+└────┬─────────┬─────────┬─────────┬─────────┬─────────┬─────────┬────────┘
+     │         │         │         │         │         │         │
+     ▼         ▼         ▼         ▼         ▼         ▼         ▼
+   GPIO0     GPIO1     GPIO2     GPIO3     GPIO4     GPIO5   GPIO6..7
+```
+The protocol engine (PE) sequencer is designed to interact with a host
+controller. The host controller's main task is to handle the PE's signals
+(start execution, end of execution, data fill requests, etc.). The host
+writes and reads to the PE's memory mapped transmit and receive buffers
+(TX_BUF, RX_BUF). The kernel contains descriptors that reside in memory mapped descriptor ram (DESC_RAM). Configuration information is stored in static
+configuration memory (also memory mapped). A fraction baud generator 
+is responsible for typical protocol clocking and is derived from an
+integer/fractional prescalar of the main system clock. Transmit
+and receive shift register (TX_SR, RX_SR) are responsible for shifting
+the respective data in/out to the 8 pins of the PE. The prefetch
+sequencer controller the advance of a program counter through the segments
+to effect the desired waveform shape on the configured pins.
+
 ## Configuration Words
 |RAM Word          |Name            |Content                                              |
 |------------------|----------------|-----------------------------------------------------|
