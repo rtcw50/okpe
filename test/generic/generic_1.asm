@@ -18,5 +18,5 @@ SPI_BOOT_CONFIG
 
 start_frame:
     SEND_13_PULSES
-    DONE NOTIFY 
+    DONE
 

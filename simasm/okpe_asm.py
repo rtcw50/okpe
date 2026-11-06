@@ -279,7 +279,7 @@ class OKPE2Assembler:
         # Friendly Preamble Helpers (Words 0x00..0x03)
         if mnemonic == "CFG_CLK":
             kv = self.parse_kv_args(args, line_num, orig_line)
-            int_div = self.parse_int(kv.get("INT", "1"), line_num, orig_line, 0, 255)
+            int_div = self.parse_int(kv.get("INT", "2"), line_num, orig_line, 2, 255)
             frac_div = self.parse_int(kv.get("FRAC", "0"), line_num, orig_line, 0, 255)
             word = (int_div << 8) | frac_div
             return word, f"CFG_CLK INT={int_div} FRAC={frac_div}"

@@ -232,6 +232,11 @@ class OKPE2Simulator:
         self.ram[self.RX_BUF_BASE + self.rx_ptr] = self.rx_hold
         self._set_rx_ptr(self.rx_ptr + 1, check_strobe=True)
 
+
+    def set_external_pullup(self, pins: list, enabled: bool = True):
+        """Enables or disables an external pull-up resistor on a GPIO pad."""
+        for pin_idx in pins:
+            self.ext_pullup[pin_idx & 0x7] = bool(enabled)  
     # -------------------------------------------------------------------------
     # Pad Resolution (Push-Pull, Open-Drain, High-Z, and External Drivers)
     # -------------------------------------------------------------------------

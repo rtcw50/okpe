@@ -292,3 +292,239 @@ start_frame:
     
     print("\n[TEST PASSED] OKPE Master successfully completed")
     asm.reset()  # Reset the assembler state for the next test
+
+# 1.3.1 TICK 1, 128 Test
+#
+def test_clock_4():
+    clock_prog = """
+
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=128
+    DONE NOTIFY 
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(clock_prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+    pe.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+
+    # VCD filename 
+    fname = str(inspect.currentframe().f_code.co_name) + ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 1_000_000
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        periph.sample([0], 5, 1000)
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    sclk_stream = periph.get_pinbuf_value(0)
+    data_valid = sclk_stream.bit_count() == 129 
+    # print (f"{periph.get_pinbuf_value(0):#b}")
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: Engine never asserted pe_done!"
+
+    # Check that Peripheral heard 0x55 from OKPE
+    assert True  ==  data_valid, "Error: Peripheral failed to receive valid stream from OKPE!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# 1.4 OE=0 Test
+# Configure data pins as output, driven
+# Set external pullups on data pins
+# OE=0 : pins should read as 1 even if driven low 
+# OE=1: pins driven to their value state (overdrives the pullup)
+#
+def test_clock_5():
+    clock_prog = """
+
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    CONST_SEG CLK=1 CS=0 OE=0 VAL=0 TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=0 TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=0 VAL=0xF TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=0xF TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=0 VAL=0xA TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=0xA TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=0 VAL=0x5 TICKS=1
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=0x5 TICKS=1
+    DONE NOTIFY 
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(clock_prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+    pe.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+
+    # VCD filename 
+    fname = str(inspect.currentframe().f_code.co_name) + ".vcd"
+
+    # 2. Run the Program 
+    pe.set_external_pullup([2,3,4,5])
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 1_000_000
+    # Get through boot cycles
+    while pe.state == pe.STATE_BOOT and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+
+
+    # Step through each CONST_SEG, checking the pins
+    #CONST_SEG CLK=1 CS=0 OE=0 VAL=0 TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+
+
+    #CONST_SEG CLK=1 CS=0 OE=1 VAL=0 TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+
+    
+    # CONST_SEG CLK=1 CS=0 OE=0 VAL=0xF TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+
+
+    # CONST_SEG CLK=1 CS=0 OE=1 VAL=0xF TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+
+    # CONST_SEG CLK=1 CS=0 OE=0 VAL=0xA TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+    # CONST_SEG CLK=1 CS=0 OE=1 VAL=0xA TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+    # CONST_SEG CLK=1 CS=0 OE=0 VAL=0x5 TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+    # CONST_SEG CLK=1 CS=0 OE=1 VAL=0x5 TICKS=1
+    pe.step_cycle()
+    pe.step_cycle()
+    periph.sample([2,3,4,5], 5, 1000)
+
+    data_valid = periph.get_pinbuf_value(2) == 0b10111011
+    data_valid = data_valid & (periph.get_pinbuf_value(3) == 0b10111110)
+    data_valid = data_valid & (periph.get_pinbuf_value(4) == 0b10111011)
+    data_valid = data_valid & (periph.get_pinbuf_value(5) == 0b10111110)
+
+    pe.step_cycle()
+    pe.step_cycle()
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    # Check that Peripheral read the pins correctly 
+    assert True  ==  data_valid, "Error: Peripheral failed to receive valid data from OKPE!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# Test DONE without NOTIFY
+def test_done_basic():
+    prog = """
+DEFINE SPI_BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Send pulse without TX_SR data
+DEFINE SEND_13_PULSES
+@send_13:
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=1
+    LOOP 13,@send_13
+ENDDEF
+
+
+; Program starts here (Word 0x00)
+SPI_BOOT_CONFIG
+
+start_frame:
+    SEND_13_PULSES
+    DONE
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+    pe.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+
+    # Preload periph to send 0x00 initially; 
+    fname = str(inspect.currentframe().f_code.co_name) + ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        periph.sample([0,1], 4, 100)
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert not done, "Timeout: Unexpected pe_done asserted!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
