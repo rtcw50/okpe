@@ -66,6 +66,7 @@ class OKPE2Simulator:
         self.branch_taken = 0       # True if last JMP_CNT or JMP_AL was taken
 
         # Host Interface Status & Strobe Signals
+        self.pe_abort = 0         # Host asserts to abort current segment and return to IDLE
         self.pe_busy = 0          # High when state != STATE_IDLE
         self.pe_done = 0          # Completion strobe (NOTIFY=1)
         self.tx_buf_half = 0      # Current TX_PTR[4] (0=Lower 16B, 1=Upper 16B)
@@ -186,6 +187,8 @@ class OKPE2Simulator:
         self.sclk_out = self.cpol
         self.data_oe = [0, 0, 0, 0]
         self.tx_hold_valid = False
+        self.loop_active = False
+        self.baud_phase = 0
 
     # -------------------------------------------------------------------------
     # Holding Register & Ping-Pong Pointer Helpers
@@ -689,6 +692,10 @@ class OKPE2Simulator:
         self.tx_half_strobe = 0
         self.rx_half_strobe = 0
 
+        if self.pe_abort:
+            logging.info(f"{self.cycle}: pe_abort asserted, returning to STATE_IDLE")
+            self.trigger_abort()
+
         if self.state == self.STATE_BOOT:
             logging.info(f"{self.cycle}: STATE_BOOT (word {self.boot_idx})")
             word = self.read_ram_word16(self.boot_idx)
@@ -744,6 +751,7 @@ class OKPE2Simulator:
             "rx_ptr": self.rx_ptr,
             "pe_busy": self.pe_busy,
             "pe_done": self.pe_done,
+            "pe_abort": self.pe_abort,
             "tx_buf_half": self.tx_buf_half,
             "rx_buf_half": self.rx_buf_half,
             "tx_half_strobe": self.tx_half_strobe,
@@ -785,6 +793,7 @@ class OKPE2Simulator:
             f.write("$var wire 1 - rx_buf_half $end\n")
             f.write("$var wire 1 . tx_half_strobe $end\n")
             f.write("$var wire 1 / rx_half_strobe $end\n")
+            f.write("$var wire 1 0 pe_abort $end\n")
 
             # 8 Physical GPIO Pads
             gpio_ids = [chr(ord("A") + i) for i in range(8)]
@@ -836,6 +845,8 @@ class OKPE2Simulator:
                     f.write(f"{snap['pe_busy']}+\n")
                 if prev is None or snap["pe_done"] != prev["pe_done"]:
                     f.write(f"{snap['pe_done']}*\n")
+                if prev is None or snap["pe_abort"] != prev["pe_abort"]:
+                    f.write(f"{snap['pe_abort']}0\n")
                 if prev is None or snap["tx_buf_half"] != prev["tx_buf_half"]:
                     f.write(f"{snap['tx_buf_half']},\n")
                 if prev is None or snap["rx_buf_half"] != prev["rx_buf_half"]:

@@ -50,6 +50,9 @@ class OKPE2Assembler:
         self.labels: Dict[str, int] = {}
         self.statements: List[Tuple[int, str, str]] = []  # (line_num, clean_stmt, orig_line)
         self.words: List[Tuple[int, str, str]] = []       # (word_val, comment, orig_line)
+        self.cfg_pins_val: Optional[int] = None  # Store the CFG_PINS value for reference
+        self.pinmux_cs: Optional[int] = None  # Store the CFG_PINMUX CS pin for reference
+        self.pinmux_sclk: Optional[int] = None  # Store the CFG_PINMUX SCLK pin for reference
 
     # -------------------------------------------------------------------------
     # Helpers
@@ -303,6 +306,7 @@ class OKPE2Assembler:
                 else:
                     m_val = default_mode
                 word |= (m_val << (pin * 2))
+                self.cfg_pins_val = word  # Store the CFG_PINS value for reference
             return word, f"CFG_PINS 0x{word:04X}"
 
         if mnemonic == "CFG_PINMUX":
@@ -316,6 +320,8 @@ class OKPE2Assembler:
             if cs_n == sclk:
                 raise AsmError(line_num, f"CFG_PINMUX conflict: CS_N and SCLK both mapped to GPIO{cs_n}", orig_line)
             word = ((cs_n & 0x7) << 10) | ((sclk & 0x7) << 7) | (cpol << 5) | (cpha << 4) | ((data0 & 0x7) << 1) | dir_bit
+            self.pinmux_cs = cs_n  # Store the CFG_PINMUX CS pin for reference
+            self.pinmux_sclk = sclk  # Store the CFG_PINMUX SCLK pin for reference
             return word, f"CFG_PINMUX CS=GPIO{cs_n} SCLK=GPIO{sclk} DATA0=GPIO{data0} CPOL={cpol} CPHA={cpha} DIR={'MSB' if dir_bit else 'LSB'}"
 
         if mnemonic == "CFG_RESERVED":
@@ -461,6 +467,14 @@ class OKPE2Assembler:
             pin_val = self.parse_bit(kv["VAL"], line_num, orig_line)
             oe = self.parse_bit(kv["OE"], line_num, orig_line)
             ticks = self.parse_int(kv["TICKS"], line_num, orig_line, 0, 127)
+            if self.pinmux_sclk is not None and pin_idx == self.pinmux_sclk:
+                print(f"[Assembler Warning] Line {line_num}: GPIO_WR targets GPIO{pin_idx}, which is overridden by SCLK in CFG_PINMUX", file=sys.stderr)
+            if self.pinmux_cs is not None and pin_idx == self.pinmux_cs:
+                print(f"[Assembler Warning] Line {line_num}: GPIO_WR targets GPIO{pin_idx}, which is overridden by CS_N in CFG_PINMUX", file=sys.stderr)
+            if oe == 1 and self.cfg_pins_val is not None:
+                pad_mode = (self.cfg_pins_val >> (pin_idx * 2)) & 0b11
+                if pad_mode == 0b00:
+                    print(f"[Assembler Warning] Line {line_num}: GPIO_WR sets OE=1 on GPIO{pin_idx}, but CFG_PINS has GPIO{pin_idx} set to IN (Hi-Z)", file=sys.stderr)           
             word = (
                 (0b11 << 14)
                 | (0b11 << 12)

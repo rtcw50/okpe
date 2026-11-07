@@ -33,3 +33,46 @@
 1. CTRL_SEG Sequencing
     
     1.  DONE with and without NOTIFY (verifying pe_done strobe, CS_N=1 return, SCLK=CPOL idle return).
+
+    1. LOOP (JMP_CNT) for COUNT=1 (2 passes) and COUNT=16 (17 passes), with NOTIFY pulsing only after the final pass.
+
+    1. GOTO (JMP_AL) with pe_abort breaking an infinite frame loop.
+
+    1. GPIO_WR setting/clearing auxiliary pins (TICKS=0 zero-cycle vs. TICKS=N timed hold).
+
+### Pad Controller and Pin Muxing (CFG_PINS and CFG_PINMUX)
+
+1. Pad Drive Modes
+    
+    * 00 (IN): Verify pin stays z (or follows external driver)
+    * 01 (OUT/PP): Drives hard 0 and 1
+    * 10 (OD): Actively drives 0, releases to z (pulled to 1) when
+    outputing 1, and allows peripheral to pull low.
+
+1. Pin Mux Precedence and Polarity
+
+    * COP=0/1 and PHA=0/1 (all 4 SPI Modes)
+    * DIR=MSB vs DIR=LSB bit ordering
+    * Non-default pin routings (eg. DATA0=GPIO4 wrapping or adjacent lanes)
+
+### DATA_SEG SerDes and Buffer Corner Cases
+
+1. Lane Width and Direction
+    1. LANES=1 (RX_PIN=0 half-duplex vs. RX_PIN=1 full-duplex).
+    1. LANES=2 (RX_PIN=0 Dual SPI half-duplex vs. RX_PIN=1 2-out/2-in full-duplex).
+    1. LANES=4 (Quad SPI 4-bit nibbles per clock).
+    1. MODE=JTAG (DATA0=TDI, DATA1=TDO, DATA2=TMS held 0).
+
+1.  Sub-Byte, Multi-Byte, and Holding Register Boundaries:
+    1. Partial byte flush: Shift 5 bits (TICKS=5, LANES=1) in RX mode and verify the partial byte flushes to RX_BUF.
+    1. Multi-byte seamless shift: Shift 32 bits (TICKS=32, LANES=1) and verify TX_HOLD reloads TX_SR at bits 8, 16, and 24 with zero clock pause.
+1. Ping-Pong Streaming (>32 Bytes) & Pointer Resets:
+    1. Stream 64 bytes continuously; verify tx_half_strobe / rx_half_strobe fire at byte 16 and byte 32 (wrap-around), and that the testbench can refill the inactive 16-byte half on the fly.
+    1. Verify RST_TX and RST_RX flags on LOOP, GOTO, and DONE.
+
+### End-to-End Protocol Tests
+1. 4-Wire SPI Full-Duplex BFM (Modes 0, 1, 2, 3).
+1. Quad SPI (QSPI) Flash Read BFM (1-lane Command 0xEB → 4-lane Address → 8 Dummy Clocks with OE=0 → 4-lane Payload Read).
+1. I2C Master + Slave BFM (Open-drain START, 7-bit Addr + R/W, WAIT_SEG for Slave ACK & Clock Stretching, Data byte, STOP).
+1. UART TX + RX Loopback BFM (CLK=0 async baud timing, WAIT_SEG start-bit detection, 8N1 framing).
+1. JTAG TAP Controller BFM (CONST_SEG TMS reset/navigation + DATA_SEG MODE=JTAG 32-bit IDCODE readout).
