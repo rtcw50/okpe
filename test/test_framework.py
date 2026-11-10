@@ -26,7 +26,8 @@ class PythonSimBus(PinBus):
         
     def write_pin(self, pin_idx: int, val: int):
         # External device driving the pin (overriding pullup if Low)
-        self.pe.gpio_pads[pin_idx] = str(val)
+        self.pe.ext_drive[pin_idx & 0x7] = val
+        self.pe.resolve_pads()
         
     def step_cycle(self):
         self.pe.step_cycle()

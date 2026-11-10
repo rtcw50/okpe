@@ -282,6 +282,7 @@ At the hardware module boundary, the Host interacts with OKPE2 via the following
 | `pe_start` | Host $\rightarrow$ PE | Pulse high for 1 system clock to load the 4-word preamble and begin execution at `PC = 4`. |
 | `pe_abort` | Host $\rightarrow$ PE | Forces the engine back to `IDLE`, deasserts `CS_N`, and parks `SCLK`. |
 | `pe_busy` | PE $\rightarrow$ Host | High whenever the engine is actively executing (`BOOT`, `FETCH`, or `RUN` states). |
+| `pe_ready` | PE $\rightarrow$ Host | Signal asserted when boot is complete and state != `BOOT`. This indicates pins are configured and set to their post-boot state |
 | `pe_done` | PE $\rightarrow$ Host | Strobe asserted for 1 engine tick when a `CTRL_SEG` with `NOTIFY=1` completes. |
 | `tx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `TX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |
 | `rx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `RX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |

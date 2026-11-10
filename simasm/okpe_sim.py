@@ -67,6 +67,7 @@ class OKPE2Simulator:
 
         # Host Interface Status & Strobe Signals
         self.pe_abort = 0         # Host asserts to abort current segment and return to IDLE
+        self.pe_ready = 0         # High after boot and when state != STATE_BOOT, pins are configured, and TX/RX buffers are ready for use
         self.pe_busy = 0          # High when state != STATE_IDLE
         self.pe_done = 0          # Completion strobe (NOTIFY=1)
         self.tx_buf_half = 0      # Current TX_PTR[4] (0=Lower 16B, 1=Upper 16B)
@@ -174,9 +175,11 @@ class OKPE2Simulator:
         if reconfig or not self.booted:
             self.state = self.STATE_BOOT
             self.boot_idx = 0
+            self.pe_ready = 0
         else:
             self.seg_pc = 4
             self.state = self.STATE_FETCH
+            self.pe_ready = 1
         self.pe_busy = 1
 
     def trigger_abort(self):
@@ -715,6 +718,7 @@ class OKPE2Simulator:
                 self.step_run_segment_half_tick()
 
         self.pe_busy = 0 if self.state == self.STATE_IDLE else 1
+        self.pe_ready = 1 if (self.booted and self.state != self.STATE_BOOT) else 0 
         self.resolve_pads()
         self.record_vcd_snapshot()
         self.cycle += 1
@@ -750,6 +754,7 @@ class OKPE2Simulator:
             "tx_ptr": self.tx_ptr,
             "rx_ptr": self.rx_ptr,
             "pe_busy": self.pe_busy,
+            "pe_ready": self.pe_ready,
             "pe_done": self.pe_done,
             "pe_abort": self.pe_abort,
             "tx_buf_half": self.tx_buf_half,
@@ -770,7 +775,7 @@ class OKPE2Simulator:
 
             # Internal Sequencer & Datapath Signals
             f.write("$var wire 2 ! state [1:0] $end\n")
-            f.write("$var wire 32 - cycle [31:0] $end\n")
+            f.write("$var wire 32 1 cycle [31:0] $end\n")
             f.write("$var wire 1 ^ engine_clock $end\n")
             f.write("$var wire 5 ~ cur_pc [4:0] $end\n")
             f.write("$var wire 5 \" seg_pc [4:0] $end\n")
@@ -794,6 +799,7 @@ class OKPE2Simulator:
             f.write("$var wire 1 . tx_half_strobe $end\n")
             f.write("$var wire 1 / rx_half_strobe $end\n")
             f.write("$var wire 1 0 pe_abort $end\n")
+            f.write("$var wire 1 2 pe_ready $end\n")
 
             # 8 Physical GPIO Pads
             gpio_ids = [chr(ord("A") + i) for i in range(8)]
@@ -811,7 +817,7 @@ class OKPE2Simulator:
                 if prev is None or snap["state"] != prev["state"]:
                     f.write(f"b{snap['state']:02b} !\n")
                 if prev is None or snap["cycle"] != prev["cycle"]:
-                    f.write(f"b{snap['cycle']:02b} -\n")
+                    f.write(f"b{snap['cycle']:02b} 1\n")
                 if prev is None or snap["engine_clock"] != prev["engine_clock"]:
                     f.write(f"{snap['engine_clock']}^\n")
                 if prev is None or snap["cur_pc"] != prev["cur_pc"]:
@@ -841,6 +847,8 @@ class OKPE2Simulator:
                 if prev is None or snap["rx_ptr"] != prev["rx_ptr"]:
                     f.write(f"b{snap['rx_ptr']:05b} )\n")
 
+                if prev is None or snap["pe_ready"] != prev["pe_ready"]:
+                    f.write(f"{snap['pe_ready']}2\n")
                 if prev is None or snap["pe_busy"] != prev["pe_busy"]:
                     f.write(f"{snap['pe_busy']}+\n")
                 if prev is None or snap["pe_done"] != prev["pe_done"]:

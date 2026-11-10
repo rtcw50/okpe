@@ -44,16 +44,16 @@
 
 1. Pad Drive Modes
     
-    * 00 (IN): Verify pin stays z (or follows external driver)
-    * 01 (OUT/PP): Drives hard 0 and 1
-    * 10 (OD): Actively drives 0, releases to z (pulled to 1) when
+    1. 00 (IN): Verify pin stays z (or follows external driver)
+    1. 01 (OUT/PP): Drives hard 0 and 1
+    1. 10 (OD): Actively drives 0, releases to z (pulled to 1) when
     outputing 1, and allows peripheral to pull low.
 
 1. Pin Mux Precedence and Polarity
 
-    * COP=0/1 and PHA=0/1 (all 4 SPI Modes)
-    * DIR=MSB vs DIR=LSB bit ordering
-    * Non-default pin routings (eg. DATA0=GPIO4 wrapping or adjacent lanes)
+    1. COP=0/1 and PHA=0/1 (all 4 SPI Modes)
+    1. DIR=MSB vs DIR=LSB bit ordering
+    1. Non-default pin routings (eg. DATA0=GPIO4 wrapping or adjacent lanes)
 
 ### DATA_SEG SerDes and Buffer Corner Cases
 
