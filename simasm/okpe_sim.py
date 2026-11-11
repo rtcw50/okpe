@@ -346,20 +346,20 @@ class OKPE2Simulator:
     # -------------------------------------------------------------------------
     # SerDes Helpers (TX Shift Out & RX Sample In)
     # -------------------------------------------------------------------------
-    def drive_tx_lanes(self, lanes: int):
+    def drive_tx_lanes(self, lanes: int, tx_base: int = 0):
         """Drives current bits from TX_SR onto DATA_OUT[3:0]."""
         if self.shift_msb:
             if lanes == 1:
-                self.data_out[0] = (self.tx_sr >> 7) & 1
+                self.data_out[tx_base] = (self.tx_sr >> 7) & 1
             elif lanes == 2:
-                self.data_out[1] = (self.tx_sr >> 7) & 1
-                self.data_out[0] = (self.tx_sr >> 6) & 1
+                self.data_out[tx_base + 1] = (self.tx_sr >> 7) & 1
+                self.data_out[tx_base] = (self.tx_sr >> 6) & 1
             elif lanes == 4:
                 for i in range(4):
                     self.data_out[i] = (self.tx_sr >> (4 + i)) & 1
         else:
             for i in range(lanes):
-                self.data_out[i] = (self.tx_sr >> i) & 1
+                self.data_out[tx_base + i] = (self.tx_sr >> i) & 1
 
     def shift_tx_sr(self, lanes: int):
         if self.shift_msb:
@@ -520,16 +520,21 @@ class OKPE2Simulator:
             dir_mode = (seg_word >> 10) & 0b11
             lanes_enc = (seg_word >> 8) & 0b11
             lanes = {0: 1, 1: 2, 2: 4}.get(lanes_enc, 1)
+            pin_sel = (seg_word >> 7) & 1
             self.tick_cnt = (seg_word & 0x7F) + 1
             self.bit_cnt = 0
             self.rx_sr = 0
             self.tx_hold_valid = False
 
+            # In TX-only mode (01), PIN_SEL=1 shifts TX to DATA1 (1-lane) or DATA[3:2] (2-lane).  In TXRX mode (10), TX always uses DATA0 / DATA[1:0] (tx_base = 0).
+
+            tx_base = (lanes if (dir_mode == 0b01 and pin_sel == 1 and lanes < 4) else 0)
+
             # Configure DATA[3:0] Output Enables
             self.data_oe = [0, 0, 0, 0]
             if dir_mode in (0b01, 0b10):  # TX Only or Full-Duplex TXRX
                 for i in range(lanes):
-                    self.data_oe[i] = 1
+                    self.data_oe[tx_base + i] = 1
             elif dir_mode == 0b11:  # JTAG (DATA0=TDI Out, DATA1=TDO In, DATA2=TMS=0 Out)
                 self.data_oe[0] = 1
                 self.data_oe[2] = 1
@@ -539,7 +544,7 @@ class OKPE2Simulator:
             if dir_mode in (0b01, 0b10, 0b11):
                 self._load_tx_sr(self.tick_cnt, lanes)
                 if self.cpha == 0 or not clk_en:
-                    self.drive_tx_lanes(lanes)
+                    self.drive_tx_lanes(lanes, tx_base)
 
             self.state = self.STATE_RUN
 
@@ -625,11 +630,13 @@ class OKPE2Simulator:
             dir_mode = (self.cur_seg >> 10) & 0b11
             lanes_enc = (self.cur_seg >> 8) & 0b11
             lanes = {0: 1, 1: 2, 2: 4}.get(lanes_enc, 1)
+            pin_sel = (self.cur_seg >> 7) & 1
             rx_pin = (self.cur_seg >> 7) & 1
             tx_en = dir_mode in (0b01, 0b10, 0b11)
             rx_en = dir_mode in (0b00, 0b10, 0b11)
             if dir_mode == 0b11:
                 rx_pin = 1  # JTAG TDO is on DATA1
+            tx_base = (lanes if (dir_mode == 0b01 and pin_sel == 1 and lanes < 4) else 0)
 
             if self.baud_phase == 0:
                 # Leading Edge of Baud Tick
@@ -638,11 +645,11 @@ class OKPE2Simulator:
                 if self.cpha == 0:
                     # CPHA=0: Data was already driven before leading edge; sample on leading edge
                     if rx_en:
-                        self.sample_rx_lanes(lanes, rx_pin)
+                        self.sample_rx_lanes(lanes, pin_sel)
                 else:
                     # CPHA=1: Drive TX data on leading edge
                     if tx_en:
-                        self.drive_tx_lanes(lanes)
+                        self.drive_tx_lanes(lanes, tx_base)
                 self.baud_phase = 1
 
             else:
@@ -652,7 +659,7 @@ class OKPE2Simulator:
                 if self.cpha == 1:
                     # CPHA=1: Sample RX on trailing edge
                     if rx_en:
-                        self.sample_rx_lanes(lanes, rx_pin)
+                        self.sample_rx_lanes(lanes, pin_sel)
 
                 # Advance shift register & bit counter at end of bit period
                 if tx_en:
@@ -680,7 +687,7 @@ class OKPE2Simulator:
                 else:
                     # Prepare next bit on DATA lines for CPHA=0 (or async CLK=0)
                     if tx_en and (self.cpha == 0 or not clk_en):
-                        self.drive_tx_lanes(lanes)
+                        self.drive_tx_lanes(lanes, tx_base)
 
                 self.baud_phase = 0
 

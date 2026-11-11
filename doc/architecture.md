@@ -508,13 +508,11 @@ CONST_SEG  CS=1  CLK=OFF  OE=1  VAL=0  TICKS=1
 ; Stop bit: Drive 1 on DATA0, Clock OFF, for 1 baud tick
 CONST_SEG  CS=1  CLK=OFF  OE=1  VAL=1  TICKS=1
 ```
-
 ### DATA_SEG
 
 DATA_SEG is the workhorse that streams payload bits between the TX/RX
 shift registers (and FIFOs) and the DATA[3:0] pins.
 When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (SerDes) takes over for TICKS clock cycles.
-
 
    * On each tick, it shifts 1, 2, or 4 bits out of the TX shifter (TX_SR), or samples 1, 2, or 4 bits into the RX shifter (RX_SR)—or both simultaneously (for full-duplex protocols like standard 4-wire SPI or JTAG!).
 
@@ -524,7 +522,7 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
 
 | [15:14] | [13] | [12] | [11:10] | [9:8] | [7] | [6:0] |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| SEG_TYPE | CS_VAL | CLK_EN | DIR_MODE | LANES | RX_PIN | TICKS |
+| SEG_TYPE | CS_VAL | CLK_EN | DIR_MODE | LANES | PIN_SEL | TICKS |
 | 01 (2b) | 1b | 1b | 2b (RX, TX, TXRX) | 2b (1, 2, 4) | 1b (DATA0/1) or (DATA01/23) | 7b (1…128 ticks) |
 
 1. SEG_TYPE ([15:14] = 01):
@@ -534,6 +532,7 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
 2. CS_VAL ([13]):
 
    * Identical position to CONST_SEG! Drives CS_N (0 or 1) during the data transfer.
+
 3. CLK_EN ([12]):
 
    * Identical position to CONST_SEG!
@@ -543,43 +542,50 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
 4. DIR_MODE ([11:10]):
 
    * Controls the direction of the transfer and the output drivers (OE):
-      * 00 = RX Only: DATA pins are inputs (OE = 0); sample pins into RX_SR on every tick. (e.g., UART RX, I2C Read byte, QSPI Read payload).
-      * 01 = TX Only: DATA pins are outputs (OE = 1); shift TX_SR out to pins on every tick. Do not sample into RX_SR. (e.g., UART TX, SPI write-only command/address, QSPI Write).
-      * 10 = Full-Duplex TX + RX: Drive TX data out on DATA0 (MOSI) while simultaneously sampling RX data in on RX_PIN (DATA0 or DATA1/MISO). (e.g., Standard 4-wire SPI full-duplex transfer!).
+      * 00 = RX Only: Selected DATA pin(s) are inputs (OE = 0); sample pins into RX_SR on every tick. (e.g., UART RX, I2C Read byte, QSPI Read payload).
+      * 01 = TX Only: Selected DATA pin(s) are outputs (OE = 1); shift TX_SR out to pins on every tick. Do not sample into RX_SR. (e.g., UART TX, SPI write-only command/address, QSPI Write).
+      * 10 = Full-Duplex TX + RX: Drive TX data out on DATA0 (or DATA[1:0] when LANES=2) while simultaneously sampling RX data in on the pin(s) selected by PIN_SEL. (e.g., Standard 4-wire SPI full-duplex transfer!).
       * 11 = TX with Constant Auxiliary Pin (JTAG mode): Shift TX_SR out on DATA0 (TDI), sample DATA1 (TDO) into RX_SR, while holding DATA2 (TMS) low (0).
 
 5. LANES ([9:8]):
 
    * How many data pins are shifted in parallel on each tick:
-      * 00 = 1-bit serial (DATA0 for TX; DATA0 or DATA1 for RX).
-      * 01 = 2-bit Dual (DATA[1:0]).
+      * 00 = 1-bit serial (DATA0 or DATA1, selected by PIN_SEL).
+      * 01 = 2-bit Dual (DATA[1:0] or DATA[3:2], selected by PIN_SEL).
       * 10 = 4-bit Quad (DATA[3:0]).
       * (And because TICKS is the number of clock ticks, a DATA_SEG with LANES = Quad and TICKS = 64 transfers 64×4=256 bits=32 bytes in a single descriptor!)
+   
+   * _Note that when using multi-lane transfers, the higher-numbered DATA pins carry the higher-order bit of each transferred pair/nibble._ The CFG_PINMUX DIR settings (LSB/MSB) only affects the order of transfer of the pair or nibble 
 
-6. RX_PIN ([7]):
+6. PIN_SEL ([7]):
 
-   * Solves the exact issue we ran into earlier with half-duplex vs. full-duplex 1-bit protocols!
-   * When LANES = 1-bit:
-      * 0 = Sample RX data from DATA0 (Half-duplex 1-wire: I2C SDA, 3-wire SPI, 1-Wire).
-      * 1 = Sample RX data from DATA1 (Full-duplex 2-wire: Standard SPI where DATA0 = MOSI and DATA1 = MISO, or UART where DATA0 = TX and DATA1 = RX).
-   * When LANES = 2 (2 bits shifted per clock tick):
+   * Symmetrically selects which physical data lane(s) are active for RX-only, TX-only, and Full-Duplex TXRX modes:
+   * When LANES = 1-bit (00):
+      * DIR_MODE = RX (00): PIN_SEL=0 samples RX from DATA0; PIN_SEL=1 samples RX from DATA1.
+      * DIR_MODE = TX (01): PIN_SEL=0 shifts TX out on DATA0; PIN_SEL=1 shifts TX out on DATA1.
+      * DIR_MODE = TXRX (10): Shifts TX out on DATA0, and samples RX from DATA0 (PIN_SEL=0) or DATA1 (PIN_SEL=1). This is a loopback mode when PIN_SEL=0 as the pin is read while being shifted out on the same pin.
+   * When LANES = 2-bit (01):
+      * DIR_MODE = RX (00): PIN_SEL=0 samples 2-bit RX from DATA[1:0]; PIN_SEL=1 samples 2-bit RX from DATA[3:2].
+      * DIR_MODE = TX (01): PIN_SEL=0 shifts 2-bit TX out on DATA[1:0]; PIN_SEL=1 shifts 2-bit TX out on DATA[3:2].
+      * DIR_MODE = TXRX (10): Shifts 2-bit TX out on DATA[1:0], and samples 2-bit RX from DATA[1:0] (PIN_SEL=0) or DATA[3:2] (PIN_SEL=1). PIN_SEL=0 is a loopback mode where the pins are read while being shifted out on the same pins.
+   * When LANES = 4-bit (10):
+      * Uses all 4 lanes DATA[3:0] (PIN_SEL is ignored).
 
-      * 0 (Half-Duplex Dual SPI / Dual I/O):
-         * TX (DATA[1:0]): Shifts 2 bits out per tick onto DATA1 and DATA0.
-         * RX (DATA[1:0]): Samples 2 bits in per tick from the same pins (DATA1 and DATA0).
-         * Use Case: Standard Dual SPI (DSPI) flash memories, which use IO0 and IO1 bi-directionally.
-      * 1 (Full-Duplex Dual Lane — 2 Out, 2 In!):
-
-         * TX (DATA[1:0]): Shifts 2 bits out per tick onto DATA1 and DATA0.
-         * RX (DATA[3:2]): Simultaneously samples 2 bits in per tick from DATA3 and DATA2!
-
-| LANES | RX_PIN | TX Pins Used (TX / TXRX) | RX Pins Sampled (RX / TXRX) | Typical Use Case |
-| :--- | :--- | :--- | :--- | :--- |
-| 1-bit (00) | 0 | DATA0 | DATA0 | Half-duplex: I2C (SDA), 3-wire SPI, 1-Wire |
-| 1-bit (00) | 1 | DATA0 | DATA1 | Full-duplex: 4-wire SPI (MOSI/MISO), UART (TX/RX), JTAG (TDI/TDO) |
-| 2-bit (01) | 0 | DATA[1:0] | DATA[1:0] | Half-duplex: Dual SPI (IO1:IO0) |
-| 2-bit (01) | 1 | DATA[1:0] | DATA[3:2] | Full-duplex Dual-Lane SPI / Dual-Channel ADC/DAC / I+Q Link |
-| 4-bit (10) | X | DATA[3:0] | DATA[3:0] | Half-duplex: Quad SPI (IO3:IO0), SDIO 4-bit |
+| LANES | DIR_MODE | PIN_SEL | TX Pins Driven (OE=1) | RX Pins Sampled | Typical Use Case |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| 1-bit (00) | RX (00) | 0 | None (OE=0) | DATA0 | Half-duplex Read: I2C (SDA), 3-wire SPI, 1-Wire |
+| 1-bit (00) | RX (00) | 1 | None (OE=0) | DATA1 | 4-wire SPI Read-Only (MISO), UART RX (DATA1) |
+| 1-bit (00) | TX (01) | 0 | DATA0 | None | Half-duplex Write: I2C, 4-wire SPI MOSI, UART TX0 |
+| 1-bit (00) | TX (01) | 1 | DATA1 | None | Secondary TX channel (e.g., Dual UART TX1, 2nd 1-Wire) |
+| 1-bit (00) | TXRX (10) | 0 | DATA0 | DATA0 | 1-wire loopback / Open-drain bus arbitration check |
+| 1-bit (00) | TXRX (10) | 1 | DATA0 | DATA1 | Full-duplex 4-wire SPI (MOSI=DATA0, MISO=DATA1) |
+| 2-bit (01) | RX (00) | 0 | None (OE=0) | DATA[1:0] | Dual SPI (DSPI) Read on IO[1:0] |
+| 2-bit (01) | RX (00) | 1 | None (OE=0) | DATA[3:2] | Secondary Dual-Lane Read on DATA[3:2] |
+| 2-bit (01) | TX (01) | 0 | DATA[1:0] | None | Dual SPI (DSPI) Write on IO[1:0] |
+| 2-bit (01) | TX (01) | 1 | DATA[3:2] | None | Secondary Dual-Lane Write on DATA[3:2] |
+| 2-bit (01) | TXRX (10) | 0 | DATA[1:0] | DATA[1:0] | 2-lane loopback |
+| 2-bit (01) | TXRX (10) | 1 | DATA[1:0] | DATA[3:2] | Full-duplex Dual-Lane SPI (2 Out on [1:0], 2 In on [3:2]) |
+| 4-bit (10) | RX / TX | X | DATA[3:0] (if TX) | DATA[3:0] (if RX) | Quad SPI (QSPI IO[3:0]), SDIO 4-bit |
 
 7. TICKS ([6:0]):
 

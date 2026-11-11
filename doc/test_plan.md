@@ -58,8 +58,8 @@
 ### DATA_SEG SerDes and Buffer Corner Cases
 
 1. Lane Width and Direction
-    1. LANES=1 (RX_PIN=0 half-duplex vs. RX_PIN=1 full-duplex).
-    1. LANES=2 (RX_PIN=0 Dual SPI half-duplex vs. RX_PIN=1 2-out/2-in full-duplex).
+    1. LANES=1 (PIN_SEL=0 half-duplex vs. PIN_SEL=1 full-duplex).
+    1. LANES=2 (PIN_SEL=0 Dual SPI half-duplex vs. PIN_SEL=1 2-out/2-in full-duplex).
     1. LANES=4 (Quad SPI 4-bit nibbles per clock).
     1. MODE=JTAG (DATA0=TDI, DATA1=TDO, DATA2=TMS held 0).
 

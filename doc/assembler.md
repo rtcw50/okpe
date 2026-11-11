@@ -47,14 +47,14 @@ A label marks a word address (`0..31`) in the descriptor memory so it can be tar
 frame_start:
     CONST CS=0 CLK=1 OE=1 VAL=1 TICKS=8
 
-byte_loop: DATA CS=0 CLK=1 MODE=TX LANES=1 RX_PIN=0 TICKS=8
+byte_loop: DATA CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=8
     LOOP 4, byte_loop
 ```
 
 ### 3.2 User-Defined Macros (`DEFINE` ... `ENDDEF`)
 You can group any sequence of assembler statements into a reusable parameterless macro using `DEFINE <macro_name>` and `ENDDEF`.
 * When `<macro_name>` is used as a statement in the program, the assembler substitutes the body of the macro verbatim before computing label addresses.
-* Macros may invoke previously defined macros (nested expansion), but recursive macro loops and labels inside macros are prohibited.
+* Macros may invoke previously defined macros (nested expansion), but recursive macro invocations are prohibited.
 * Reserved instruction keywords cannot be used as macro names.
 * Labels may be used in macros, but must be prepended by '@', 
 including at the reference point in LOOP and GOTO statements.
@@ -90,7 +90,7 @@ SPI_PREAMBLE
 
 start:
     SYNC_PATTERN
-    DATA CS=0 CLK=1 MODE=TX LANES=1 RX_PIN=0 TICKS=80
+    DATA CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=80
     DONE NOTIFY RST_TX RST_RX
 ```
 ### 3.3 DC Directive (Define Constant)
@@ -112,9 +112,9 @@ Configures the 8-bit integer and 8-bit fractional clock divider.
 
 **Syntax:**
 ```text
-CFG_CLK INT=<0..255> FRAC=<0..255>
+CFG_CLK INT=<2..255> FRAC=<0..255>
 ```
-* **`INT`** *(optional, default=`1`)*: Integer divide ratio (`[15:8]`).
+* **`INT`** *(optional, default=`2`)*: Integer divide ratio (`[15:8]`).
 * **`FRAC`** *(optional, default=`0`)*: Fractional divide ratio (`[7:0]`), representing $\text{FRAC} / 256$.
 
 **Example:**
@@ -216,7 +216,7 @@ Activates the autonomous 8-bit Byte-Stream SerDes for `TICKS` clock cycles, shif
 
 **Syntax:**
 ```text
-DATA CS=<0|1> CLK=<0|1|ON|OFF> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> RX_PIN=<0|1> TICKS=<1..128>
+DATA CS=<0|1> CLK=<0|1|ON|OFF> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> PIN_SEL=<0|1> TICKS=<1..128>
 ```
 *(All 6 parameters are required.)*
 
@@ -226,16 +226,16 @@ DATA CS=<0|1> CLK=<0|1|ON|OFF> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> RX_PIN=<0|1>
 | **`CLK`** | `[12]` | `1`/`ON` = Synchronous (`SCLK` toggles every tick); `0`/`OFF` = Asynchronous (UART). |
 | **`MODE`** | `[11:10]` | `RX` (`00`): Input only.<br>`TX` (`01`): Output only.<br>`TXRX` (`10`): Full-duplex simultaneous TX and RX.<br>`JTAG` (`11`): TX on `DATA0` (`TDI`), RX on `DATA1` (`TDO`), holds `DATA2` (`TMS`) at `0`. |
 | **`LANES`** | `[9:8]` | Number of bits shifted per tick: `1` (`00`), `2` (`01`), or `4` (`10`). |
-| **`RX_PIN`** | `[7]` | Selects RX input pin(s):<br>• When `LANES=1`: `0` = sample `DATA0` (half-duplex), `1` = sample `DATA1` (full-duplex).<br>• When `LANES=2`: `0` = sample `DATA[1:0]`, `1` = sample `DATA[3:2]` (dual full-duplex).<br>• When `LANES=4`: set to `0` (samples `DATA[3:0]`). |
+| **`PIN_SEL`** | `[7]` | Selects RX or TX input pin(s):<br>•  When LANES=1: For MODE=RX or MODE=TX: 0 selects DATA0, 1 selects DATA1. For MODE=TXRX: TX always drives DATA0, and PIN_SEL selects the RX pin (0 = DATA0, 1 = DATA1).PIN_SEL=0 here is a loopback mode where the transmitted bit is simultaneously shifted into the RX_SR.<br>• When LANES=2: For MODE=RX or MODE=TX: 0 selects DATA[1:0], 1 selects DATA[3:2]. For MODE=TXRX: TX always drives DATA[1:0], and PIN_SEL selects the RX pins (0 = DATA[1:0], 1 = DATA[3:2]). This is a loopback mode where the transmitted bits are simultaneously shifted into RX_SR.<br>• When `LANES=4`: set to `0` (samples/transmit on `DATA[3:0]`). PIN_SEL has no effect here, set to 0.|
 | **`TICKS`** | `[6:0]` | Number of clock ticks (`1..128`, encoded as `TICKS - 1`). Total bits transferred = `TICKS * LANES`. |
 
 **Examples:**
 ```text
 ; Standard 4-wire full-duplex SPI (1 byte = 8 ticks, MOSI=DATA0, MISO=DATA1)
-DATA CS=0 CLK=1 MODE=TXRX LANES=1 RX_PIN=1 TICKS=8
+DATA CS=0 CLK=1 MODE=TXRX LANES=1 PIN_SEL=1 TICKS=8
 
 ; QSPI 32-byte payload read (256 bits across 4 lanes = 64 ticks)
-DATA CS=0 CLK=1 MODE=RX LANES=4 RX_PIN=0 TICKS=64
+DATA CS=0 CLK=1 MODE=RX LANES=4 PIN_SEL=0 TICKS=64
 ```
 
 ---
@@ -323,7 +323,7 @@ LOOP <count>, <target_label_or_addr> [NOTIFY] [RST_TX] [RST_RX]
 **Example:**
 ```text
 byte_xfer:
-    DATA  CS=0 CLK=1 MODE=TX LANES=1 RX_PIN=0 TICKS=8
+    DATA  CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=8
     WAIT  CS=0 CLK=0 OE=0 POL=0 PIN=GPIO2 TIMEOUT=10
     LOOP  4, byte_xfer NOTIFY RST_RX
 ```
@@ -375,10 +375,10 @@ ENDDEF
 QSPI_CONFIG
 
 qspi_fast_read:
-    DATA   CS=0 CLK=1 MODE=TX LANES=1 RX_PIN=0 TICKS=8    ; 8-bit Cmd
-    DATA   CS=0 CLK=1 MODE=TX LANES=4 RX_PIN=0 TICKS=6    ; 24-bit Addr
+    DATA   CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=8    ; 8-bit Cmd
+    DATA   CS=0 CLK=1 MODE=TX LANES=4 PIN_SEL=0 TICKS=6    ; 24-bit Addr
     CONST  CS=0 CLK=1 OE=0    VAL=0            TICKS=8    ; 8 Dummy Clocks (Hi-Z)
-    DATA   CS=0 CLK=1 MODE=RX LANES=4 RX_PIN=0 TICKS=64   ; Read 32 Bytes
+    DATA   CS=0 CLK=1 MODE=RX LANES=4 PIN_SEL=0 TICKS=64   ; Read 32 Bytes
     CONST  CS=1 CLK=0 OE=0    VAL=0            TICKS=1    ; Deassert CS_N
     DONE   NOTIFY RST_TX RST_RX
 ```

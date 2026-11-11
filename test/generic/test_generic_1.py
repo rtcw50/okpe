@@ -856,7 +856,7 @@ start_frame:
 @pytest.mark.parametrize("gpio_pin, seed_value", 
                          [(2,0x55),(3,0xAA),(4,0xEF),(5,0xBE),(6,0x12),(7,0x34)],
                          ids=["GPIO2", "GPIO3", "GPIO4", "GPIO5", "GPIO6", "GPIO7"])
-def test_PADDRIVE_1_1(gpio_pin, seed_value):
+def test_PADDRIVE_1_1(gpio_pin, seed_value, request):
     prog = f"""
 DEFINE BOOT_CONFIG
     CFG_CLK      INT=2 FRAC=0
@@ -869,7 +869,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=0 MODE=RX LANES=1 RX_PIN=0 TICKS=8
+    DATA CLK=1 CS=0 MODE=RX LANES=1 PIN_SEL=0 TICKS=8
     DONE NOTIFY
     """
 
@@ -881,7 +881,7 @@ start_frame:
     periph = GenericPeripheralModel(bus)
 
     # Preload periph to send 0x00 initially; 
-    fname = str(inspect.currentframe().f_code.co_name) + "_" + str(gpio_pin) + ".vcd"
+    fname = request.node.name +  ".vcd"
 
     # 2. Run the Program 
     done = False
@@ -947,7 +947,7 @@ start_frame:
                               "GPIO7_10L",
                               "GPIO2_01L",
                               "GPIO3_11L"])
-def test_PINMUX_1_1(gpio_pin, seed_value,cpol,cpha,dir):
+def test_PINMUX_1_1(gpio_pin, seed_value,cpol,cpha,dir, request):
     prog = f"""
 DEFINE BOOT_CONFIG
     CFG_CLK      INT=2 FRAC=0
@@ -960,7 +960,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=0 MODE=TX LANES=1 RX_PIN=0 TICKS=8
+    DATA CLK=1 CS=0 MODE=TX LANES=1 PIN_SEL=0 TICKS=8
     DONE NOTIFY
     """
 
@@ -972,7 +972,7 @@ start_frame:
     periph = GenericPeripheralModel(bus)
 
     # Preload periph to send 0x00 initially; 
-    fname = str(inspect.currentframe().f_code.co_name) + "_" + str(gpio_pin) + "_" + str(cpol) + str(cpha)  + dir + ".vcd"
+    fname = request.node.name +  ".vcd"
 
     # 2. Run the Program 
     done = False
@@ -1012,6 +1012,182 @@ start_frame:
 
     # 3. Automated Assertions
     assert received_data == seed_value, "Error: Peripheral failed to receive valid data from OKPE!"
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: pe_done not seen!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG Tests
+# DATA_SEG RX parameterized test 
+# Test CLK=0/1, MODE=RX, LANES=1, PIN_SEL=0/1, TICKS=8 
+# SCLK=GPIO0, CS=GPIO1, DATA0=GPIO2 [3], CPOL=0, CPHA=0, DIR=MSB
+@pytest.mark.parametrize("sclk, pin_sel, seed_value", 
+                         [(1,0,0x55),
+                          (1,1,0xAA),
+                          (0,0,0xEF),
+                          (0,1,0xBE)],
+                         ids=["SCLK1_PINSEL0", 
+                              "SCLK1_PINSEL1", 
+                              "SCLK0_PINSEL0", 
+                              "SCLK0_PINSEL1"])
+def test_DATA_SEG_1_1(sclk, pin_sel, seed_value, request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=IN P5=IN P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK={sclk} CS=0 MODE=RX LANES=1 PIN_SEL={pin_sel} TICKS=8
+    DONE NOTIFY
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+
+    fname = request.node.name +  ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    # Drive 0x55 on DATA0 pin (2) when CS_N is asserted from the peripheral model. OKPE2 will sample the DATA0 pin and store the value in its RX SR 
+    drive_data = seed_value 
+    i = 0
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+
+    periph_drive_pin = 2 if pin_sel == 0 else 3
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        # Is CS_N asserted? If so, drive the data pin with the next bit of drive_data
+        if pe.sample_pin(1) == 0:
+            # MSB first, drive pin DATA0 (2) with the next bit of drive_data
+            print(f"OKPE: Reading GPIO{periph_drive_pin} with bit {(7-i)}:{get_bit(drive_data, 7-i):01b} of {drive_data:#b} at cycle {pe.cycle}")
+            periph.drive({periph_drive_pin:get_bit(drive_data, 7-i)}, 5, 500)
+            i = (i + 1) % 8
+
+        if pe.pe_done:
+            break
+        pe.step_cycle()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+    pe.rx_sr = 0  # Clear RX shift register to ensure we read from RX FIFO
+
+    # 3. Automated Assertions
+    #print (f"OKPE: RX SR read: {pe.rx_sr:#04x}")
+    #print (f"OKPE: RX SR read: {pe.host_read_rx_bytes(1,0)}")
+    assert pe.host_read_rx_bytes(1,0) == [seed_value], "Error: Peripheral failed to receive valid data from OKPE!"
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: pe_done not seen!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG Tests
+# DATA_SEG RX parameterized test 
+# Test CLK=0/1, MODE=RX, LANES=2, PIN_SEL=0/1, TICKS=4 
+# SCLK=GPIO0, CS=GPIO1, DATA0=GPIO2,3 [4,5] CPOL=0, CPHA=0, DIR=MSB
+@pytest.mark.parametrize("sclk, pin_sel, seed_value", 
+                         [(1,0,0x55),
+                          (1,1,0xAA),
+                          (0,0,0xEF),
+                          (0,1,0xBE)],
+                         ids=["SCLK1_PINSEL0", 
+                              "SCLK1_PINSEL1", 
+                              "SCLK0_PINSEL0", 
+                              "SCLK0_PINSEL1"])
+def test_DATA_SEG_1_2(sclk, pin_sel, seed_value, request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=IN P5=IN P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK={sclk} CS=0 MODE=RX LANES=2 PIN_SEL={pin_sel} TICKS=4
+    DONE NOTIFY
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+
+    fname = request.node.name +  ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    # Drive 0x55 on DATA0 pin (2) when CS_N is asserted from the peripheral model. OKPE2 will sample the DATA0 pin and store the value in its RX SR 
+    drive_data = seed_value 
+    i = 0
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+
+    # See note below: RX_SR shifts in 2 bits per TICK, so we need to drive one bit of the data on each of the two pins per cycle. DATA0 get the least significant bit of the two bits.
+    # In other words:
+    # seed_value -> [ b7 b6 b5 b4 b3 b2 b1 b0 ]  ->  [ DATA1 DATA0 ] [DATA1 DATA0 ] [ DATA1 DATA0 ] [ DATA1 DATA0 ]
+    periph_drive_pins = [3, 2] if pin_sel == 0 else [5, 4]
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        # Is CS_N asserted? If so, drive the data pin with the next bit of drive_data
+        if pe.sample_pin(1) == 0:
+            # MSB first, drive pin DATA with the next bit of drive_data
+            # RX_SR shifts in 2 bits per TICK, so we need to drive one bit of the data on each of the two pins per cycle. DATA0 get the least significant bit of the two bits. 
+            for pin in periph_drive_pins:
+                driven_bit_index = 7 - (i * 2 + periph_drive_pins.index(pin))
+                print(f"OKPE: Reading GPIO{pin} with bit {(driven_bit_index)}:{get_bit(drive_data, driven_bit_index):01b} of {drive_data:#b} at cycle {pe.cycle}")
+                periph.drive({pin:get_bit(drive_data, driven_bit_index)}, 5, 500)
+            i = (i + 1) % 4
+
+        if pe.pe_done:
+            break
+        pe.step_cycle()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    print (f"OKPE: RX FIFO read: {pe.host_read_rx_bytes(1,0)}")
+    assert pe.host_read_rx_bytes(1,0) == [seed_value], "Error: Peripheral failed to receive valid data from OKPE!"
 
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: pe_done not seen!"

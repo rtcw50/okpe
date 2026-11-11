@@ -349,7 +349,7 @@ class OKPE2Assembler:
 
         # 3. DATA_SEG (SEG_TYPE = 01)
         if mnemonic in ("DATA", "DATA_SEG"):
-            req = {"CS", "CLK", "MODE", "LANES", "RX_PIN", "TICKS"}
+            req = {"CS", "CLK", "MODE", "LANES", "PIN_SEL", "TICKS"}
             kv = self.parse_kv(args, req, req, line_num, orig_line)
             cs_val = self.parse_bit(kv["CS"], line_num, orig_line)
             clk_en = self.parse_bit(kv["CLK"], line_num, orig_line)
@@ -365,7 +365,7 @@ class OKPE2Assembler:
                 raise AsmError(line_num, f"Invalid LANES '{lanes_val}' (must be 1, 2, or 4)", orig_line)
             lanes_enc = lanes_map[lanes_val]
 
-            rx_pin = self.parse_int(kv["RX_PIN"], line_num, orig_line, 0, 1)
+            pin_sel = self.parse_int(kv["PIN_SEL"], line_num, orig_line, 0, 1)
             ticks = self.parse_int(kv["TICKS"], line_num, orig_line, 1, 128)
 
             word = (
@@ -374,10 +374,10 @@ class OKPE2Assembler:
                 | (clk_en << 12)
                 | (dir_mode << 10)
                 | (lanes_enc << 8)
-                | (rx_pin << 7)
+                | (pin_sel << 7)
                 | (ticks - 1)
             )
-            return word, f"DATA_SEG CS={cs_val} CLK={clk_en} MODE={kv['MODE']} LANES={lanes_val} RX_PIN={rx_pin} TICKS={ticks}"
+            return word, f"DATA_SEG CS={cs_val} CLK={clk_en} MODE={kv['MODE']} LANES={lanes_val} PIN_SEL={pin_sel} TICKS={ticks}"
 
         # 4. WAIT_SEG (SEG_TYPE = 10)
         if mnemonic in ("WAIT", "WAIT_SEG"):
