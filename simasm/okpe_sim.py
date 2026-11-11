@@ -448,10 +448,9 @@ class OKPE2Simulator:
                     self._set_rx_ptr(0, check_strobe=False)
 
                 if ctrl_op == 0b00:  # DONE / HALT
-                    # DONE returns CS_N to 1, SCLK to CPOL idle, and disables DATA OE
+                    # DONE returns CS_N to 1, SCLK to CPOL idle, DATA pins retain last driven value 
                     self.cs_n_out = 1
                     self.sclk_out = self.cpol
-                    self.data_oe = [0, 0, 0, 0]
                     if notify:
                         self.pe_done = 1
                     self.state = self.STATE_IDLE
@@ -720,8 +719,8 @@ class OKPE2Simulator:
         self.pe_busy = 0 if self.state == self.STATE_IDLE else 1
         self.pe_ready = 1 if (self.booted and self.state != self.STATE_BOOT) else 0 
         self.resolve_pads()
-        self.record_vcd_snapshot()
         self.cycle += 1
+        self.record_vcd_snapshot()
 
     def run_until_idle(self, max_cycles: int = 100_000) -> int:
         """Runs the simulator until it returns to STATE_IDLE or hits max_cycles."""

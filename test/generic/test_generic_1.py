@@ -15,6 +15,13 @@ def get_bit(value: int, bit_position: int) -> int:
     """Return the bit value at the specified position in an integer."""
     return (value >> bit_position) & 1
 
+def reverse_8bits(value: int) -> int:
+    """Reverse the bits of an 8-bit integer."""
+    reversed_value = 0
+    for i in range(8):
+        reversed_value |= ((value >> i) & 1) << (7 - i)
+    return reversed_value
+
 def asm_and_load(prog: str):
     asm = OKPE2Assembler()
     ram_image = asm.assemble(prog)
@@ -849,9 +856,6 @@ start_frame:
 @pytest.mark.parametrize("gpio_pin, seed_value", 
                          [(2,0x55),(3,0xAA),(4,0xEF),(5,0xBE),(6,0x12),(7,0x34)],
                          ids=["GPIO2", "GPIO3", "GPIO4", "GPIO5", "GPIO6", "GPIO7"])
-#@pytest.mark.parametrize("gpio_pin, seed_value", 
-#                         [(2,0xEF), (3,0xAA),(4,0x55)],
-#                         ids=["DATA0=GPIO2", "DATA0=GPIO3", "DATA0=GPIO4"])
 def test_PADDRIVE_1_1(gpio_pin, seed_value):
     prog = f"""
 DEFINE BOOT_CONFIG
@@ -916,6 +920,98 @@ start_frame:
     #print (f"OKPE: RX SR read: {pe.rx_sr:#04x}")
     #print (f"OKPE: RX SR read: {pe.host_read_rx_bytes(1,0)}")
     assert pe.host_read_rx_bytes(1,0) == [seed_value], "Error: Peripheral failed to receive valid data from OKPE!"
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: pe_done not seen!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# PINMUX Section
+
+@pytest.mark.parametrize("gpio_pin, seed_value, cpol, cpha, dir", 
+                         [(2,0x55,0,0,"MSB"),
+                          (3,0xAA,1,0,"MSB"),
+                          (4,0xEF,0,1,"MSB"),
+                          (5,0xBE,1,1,"MSB"),
+                          (6,0x12,0,0,"LSB"),
+                          (7,0x34,1,0,"LSB"),
+                          (2,0x55,0,1,"LSB"),
+                          (3,0xAA,1,1,"LSB")],
+                         ids=["GPIO2_00M", 
+                              "GPIO3_10M", 
+                              "GPIO4_01M", 
+                              "GPIO5_11M", 
+                              "GPIO6_00L", 
+                              "GPIO7_10L",
+                              "GPIO2_01L",
+                              "GPIO3_11L"])
+def test_PINMUX_1_1(gpio_pin, seed_value,cpol,cpha,dir):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT P6=OUT P7=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO{gpio_pin} CPOL={cpol} CPHA={cpha} DIR={dir}
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=0 MODE=TX LANES=1 RX_PIN=0 TICKS=8
+    DONE NOTIFY
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+
+    # Preload periph to send 0x00 initially; 
+    fname = str(inspect.currentframe().f_code.co_name) + "_" + str(gpio_pin) + "_" + str(cpol) + str(cpha)  + dir + ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    # Drive 0x55 on DATA0 pin (2) when CS_N is asserted from the peripheral model. OKPE2 will sample the DATA0 pin and store the value in its RX SR 
+    drive_data = seed_value 
+    i = 0
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+    pe.host_write_tx_bytes([seed_value])  # Preload TX FIFO with the seed value
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+    # step through the first fetch cycle
+    pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        print(f"OKPE: Cycle {pe.cycle}, State {pe.state}, pe_done {pe.pe_done}, cs_n {pe.sample_pin(1)}, sclk {pe.sample_pin(0)}, data0 {pe.sample_pin(gpio_pin)}")
+        if pe.sample_pin(1) == 0:
+            # Peripheral samples the shifted out bit on DATA0 
+            periph.sample({gpio_pin}, 0, 500)
+        pe.step_cycle()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    received_data = periph.get_pinbuf_value(gpio_pin)
+    if dir == "LSB":
+        received_data = reverse_8bits(received_data)
+
+    print(f"OKPE: Received data from GPIO{gpio_pin}: {received_data:#b}, expected: {seed_value:#b}")
+
+    # 3. Automated Assertions
+    assert received_data == seed_value, "Error: Peripheral failed to receive valid data from OKPE!"
 
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: pe_done not seen!"
