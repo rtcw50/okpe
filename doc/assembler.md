@@ -224,9 +224,9 @@ DATA CS=<0|1> CLK=<0|1|ON|OFF> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> PIN_SEL=<0|1
 | :--- | :---: | :--- |
 | **`CS`** | `[13]` | `CS_N` pin output level during this segment (`0` or `1`). |
 | **`CLK`** | `[12]` | `1`/`ON` = Synchronous (`SCLK` toggles every tick); `0`/`OFF` = Asynchronous (UART). |
-| **`MODE`** | `[11:10]` | `RX` (`00`): Input only.<br>`TX` (`01`): Output only.<br>`TXRX` (`10`): Full-duplex simultaneous TX and RX.<br>`JTAG` (`11`): TX on `DATA0` (`TDI`), RX on `DATA1` (`TDO`), holds `DATA2` (`TMS`) at `0`. |
+| **`MODE`** | `[11:10]` | `RX` (`00`): Input only.<br>`TX` (`01`): Output only.<br>`TXRX` (`10`): Full-duplex simultaneous TX and RX.<br>`JTAG` (`11`): TX on `DATA0` (`TDI`), RX on `DATA1` (`TDO`), drives `DATA2` (`TMS`) per `PIN_SEL`. |
 | **`LANES`** | `[9:8]` | Number of bits shifted per tick: `1` (`00`), `2` (`01`), or `4` (`10`). |
-| **`PIN_SEL`** | `[7]` | Selects RX or TX input pin(s):<br>•  When LANES=1: For MODE=RX or MODE=TX: 0 selects DATA0, 1 selects DATA1. For MODE=TXRX: TX always drives DATA0, and PIN_SEL selects the RX pin (0 = DATA0, 1 = DATA1).PIN_SEL=0 here is a loopback mode where the transmitted bit is simultaneously shifted into the RX_SR.<br>• When LANES=2: For MODE=RX or MODE=TX: 0 selects DATA[1:0], 1 selects DATA[3:2]. For MODE=TXRX: TX always drives DATA[1:0], and PIN_SEL selects the RX pins (0 = DATA[1:0], 1 = DATA[3:2]). This is a loopback mode where the transmitted bits are simultaneously shifted into RX_SR.<br>• When `LANES=4`: set to `0` (samples/transmit on `DATA[3:0]`). PIN_SEL has no effect here, set to 0.|
+| **`PIN_SEL`** | `[7]` | Selects active data pin(s) or JTAG `TMS` exit behavior:<br>• When `MODE=JTAG`: `0` = hold `DATA2` (`TMS`) at `0` for all ticks (continue shift); `1` = hold `DATA2` (`TMS`) at `0` and drive `1` on final tick (auto-exit to `Exit1-DR`/`IR`).<br>• When `LANES=1` (`RX`/`TX`/`TXRX`): `0` = `DATA0`, `1` = `DATA1` (for `TXRX`, TX is `DATA0` and `PIN_SEL` selects RX).<br>• When `LANES=2` (`RX`/`TX`/`TXRX`): `0` = `DATA[1:0]`, `1` = `DATA[3:2]` (for `TXRX`, TX is `DATA[1:0]` and `PIN_SEL` selects RX).<br>• When `LANES=4`: set to `0` (`DATA[3:0]`). |
 | **`TICKS`** | `[6:0]` | Number of clock ticks (`1..128`, encoded as `TICKS - 1`). Total bits transferred = `TICKS * LANES`. |
 
 **Examples:**
@@ -236,6 +236,13 @@ DATA CS=0 CLK=1 MODE=TXRX LANES=1 PIN_SEL=1 TICKS=8
 
 ; QSPI 32-byte payload read (256 bits across 4 lanes = 64 ticks)
 DATA CS=0 CLK=1 MODE=RX LANES=4 PIN_SEL=0 TICKS=64
+
+; JTAG 32-bit Shift-DR with automatic TMS=1 transition to Exit1-DR on the 32nd bit
+DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=32
+
+; JTAG 200-bit Shift-DR (128 bits with TMS=0 continue, followed by 72 bits with TMS=1 on final bit)
+DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=0 TICKS=128
+DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=72
 ```
 
 ---

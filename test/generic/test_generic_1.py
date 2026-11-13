@@ -11,6 +11,10 @@ from okpe_sim import OKPE2Simulator
 from test_framework import PythonSimBus, PinBus
 from generic_peripheral_model import GenericPeripheralModel
 
+def swap_nibbles(value: int) -> int:
+    """Swap the nibbles of an 8-bit integer."""
+    return ((value & 0x0F) << 4) | ((value & 0xF0) >> 4)
+
 def get_bit(value: int, bit_position: int) -> int:
     """Return the bit value at the specified position in an integer."""
     return (value >> bit_position) & 1
@@ -1174,6 +1178,119 @@ start_frame:
                 print(f"OKPE: Reading GPIO{pin} with bit {(driven_bit_index)}:{get_bit(drive_data, driven_bit_index):01b} of {drive_data:#b} at cycle {pe.cycle}")
                 periph.drive({pin:get_bit(drive_data, driven_bit_index)}, 5, 500)
             i = (i + 1) % 4
+
+        if pe.pe_done:
+            break
+        pe.step_cycle()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    print (f"OKPE: RX FIFO read: {pe.host_read_rx_bytes(1,0)}")
+    assert pe.host_read_rx_bytes(1,0) == [seed_value], "Error: Peripheral failed to receive valid data from OKPE!"
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: pe_done not seen!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG RX parameterized test 
+# Test CLK=0/1, MODE=RX, LANES=4, PIN_SEL=0/1 (don't care), TICKS=2 
+# SCLK=GPIO1, CS=GPIO2, DATA0=GPIO5,6,7,0  CPOL=0, CPHA=0, DIR=MSB/LSB
+# Note: DATA0-3 are on GPIO5,6,7,0 which tests wrapping around the GPIO pins. 
+# The peripheral model will drive the data on GPIO5-7 and GPIO0, and 
+# OKPE2 will sample the data on those pins and store it in its RX SR. 
+@pytest.mark.parametrize("sclk, pin_sel, dir, seed_value", 
+                         [(1,0,"MSB",0x55),
+                          (1,1,"MSB",0xAA),
+                          (0,0,"MSB",0xEF),
+                          (0,1,"MSB",0xBE),
+                          (1,0,"LSB",0x12),
+                          (1,1,"LSB",0x34),
+                          (0,0,"LSB",0x82),
+                          (0,1,"LSB",0x96),
+                          ],
+                         ids=["M_SCLK1_PINSEL0", 
+                             "M_SCLK1_PINSEL1", 
+                             "M_SCLK0_PINSEL0", 
+                             "M_SCLK0_PINSEL1",
+                             "L_SCLK1_PINSEL0", 
+                             "L_SCLK1_PINSEL1", 
+                             "L_SCLK0_PINSEL0", 
+                             "L_SCLK0_PINSEL1" ])
+def test_DATA_SEG_1_4(sclk, pin_sel, dir, seed_value, request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=IN P1=OUT P2=OUT P3=IN P4=IN P5=IN P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO1 CS=GPIO2 DATA0=GPIO5 CPOL=0 CPHA=0 DIR={dir}
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK={sclk} CS=0 MODE=RX LANES=4 PIN_SEL={pin_sel} TICKS=2
+    DONE NOTIFY
+    """
+
+    # Assemble and load
+    pe,asm = asm_and_load(prog)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+
+    fname = request.node.name +  ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    # Drive 'drive_data' on the data lanes (DATA0-3). OKPE2 will sample the DATA0-3 pins and 
+    # store the value in its RX SR 
+    # We can easily test DIR=MSB/LSB by reversing the nibbles (for LANES=4) of the seed_value before 
+    # driving it on the data pins.
+    if dir == "LSB":
+        drive_data = swap_nibbles(seed_value)
+    else:
+        drive_data = seed_value 
+
+    i = 0
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+
+    # Drive 4 bits of data on DATA0-3 pins (5,6,7,0) when CS_N is asserted 
+    # from the peripheral model. OKPE2 will sample the DATA0-3 pins and 
+    # store the value in its RX SR. We'll drive the upper nibble of the 
+    # seed_value on the first cycle, and the lower nibble on the second cycle.
+    # Note the LSB of the goes to DATA0 (GPIO5), and the MSB goes to DATA3 (GPIO0).
+    periph_drive_pins = [0,7,6,5]  # DATA3, DATA2, DATA1, DATA0
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        # Is CS_N asserted? If so, drive the data pin with the next bit of drive_data
+        if pe.sample_pin(1) == 0:
+            # MSB first, drive pin DATA with the next bit of drive_data
+            # RX_SR shifts in 4 bits per TICK, we drive the upper nibble of 
+            # the seed_value on the first cycle, and the lower nibble on the second cycle. 
+            # DATA0 gets the least significant bit of the nibble, 
+            # and DATA3 gets the most significant bit of the nibble.
+            for pin in periph_drive_pins:
+                driven_bit_index = 7 - (i * 4 + periph_drive_pins.index(pin))
+                print(f"OKPE: Reading GPIO{pin} with bit {(driven_bit_index)}:{get_bit(drive_data, driven_bit_index):01b} of {drive_data:#b} at cycle {pe.cycle}")
+                periph.drive({pin:get_bit(drive_data, driven_bit_index)}, 5, 500)
+            i = (i + 1) % 2
 
         if pe.pe_done:
             break

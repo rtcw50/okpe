@@ -538,7 +538,10 @@ class OKPE2Simulator:
             elif dir_mode == 0b11:  # JTAG (DATA0=TDI Out, DATA1=TDO In, DATA2=TMS=0 Out)
                 self.data_oe[0] = 1
                 self.data_oe[2] = 1
-                self.data_out[2] = 0
+                if pin_sel == 1 and self.tick_cnt == 1 and (self.cpha == 0 or not clk_en):
+                    self.data_out[2] = 1
+                else:
+                    self.data_out[2] = 0               
 
             # Load initial TX byte via holding register pipeline
             if dir_mode in (0b01, 0b10, 0b11):
@@ -635,7 +638,7 @@ class OKPE2Simulator:
             tx_en = dir_mode in (0b01, 0b10, 0b11)
             rx_en = dir_mode in (0b00, 0b10, 0b11)
             if dir_mode == 0b11:
-                rx_pin = 1  # JTAG TDO is on DATA1
+                rx_pin = 1  # JTAG TDO is always on DATA1
             tx_base = (lanes if (dir_mode == 0b01 and pin_sel == 1 and lanes < 4) else 0)
 
             if self.baud_phase == 0:
@@ -645,11 +648,13 @@ class OKPE2Simulator:
                 if self.cpha == 0:
                     # CPHA=0: Data was already driven before leading edge; sample on leading edge
                     if rx_en:
-                        self.sample_rx_lanes(lanes, pin_sel)
+                        self.sample_rx_lanes(lanes, rx_pin)
                 else:
                     # CPHA=1: Drive TX data on leading edge
                     if tx_en:
                         self.drive_tx_lanes(lanes, tx_base)
+                    if dir_mode == 0b11 and pin_sel == 1 and self.tick_cnt == 1:
+                        self.data_out[2] = 1
                 self.baud_phase = 1
 
             else:
@@ -659,7 +664,7 @@ class OKPE2Simulator:
                 if self.cpha == 1:
                     # CPHA=1: Sample RX on trailing edge
                     if rx_en:
-                        self.sample_rx_lanes(lanes, pin_sel)
+                        self.sample_rx_lanes(lanes, rx_pin)
 
                 # Advance shift register & bit counter at end of bit period
                 if tx_en:
@@ -688,6 +693,8 @@ class OKPE2Simulator:
                     # Prepare next bit on DATA lines for CPHA=0 (or async CLK=0)
                     if tx_en and (self.cpha == 0 or not clk_en):
                         self.drive_tx_lanes(lanes, tx_base)
+                        if dir_mode == 0b11 and pin_sel == 1 and self.tick_cnt == 1:
+                            self.data_out[2] = 1
 
                 self.baud_phase = 0
 

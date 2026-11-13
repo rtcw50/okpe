@@ -545,8 +545,9 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
       * 00 = RX Only: Selected DATA pin(s) are inputs (OE = 0); sample pins into RX_SR on every tick. (e.g., UART RX, I2C Read byte, QSPI Read payload).
       * 01 = TX Only: Selected DATA pin(s) are outputs (OE = 1); shift TX_SR out to pins on every tick. Do not sample into RX_SR. (e.g., UART TX, SPI write-only command/address, QSPI Write).
       * 10 = Full-Duplex TX + RX: Drive TX data out on DATA0 (or DATA[1:0] when LANES=2) while simultaneously sampling RX data in on the pin(s) selected by PIN_SEL. (e.g., Standard 4-wire SPI full-duplex transfer!).
-      * 11 = TX with Constant Auxiliary Pin (JTAG mode): Shift TX_SR out on DATA0 (TDI), sample DATA1 (TDO) into RX_SR, while holding DATA2 (TMS) low (0).
-
+      * `11` = **JTAG Shift Mode (`JTAG`)**: Shifts `TX_SR` out on `DATA0` (`TDI`) and samples `DATA1` (`TDO`) into `RX_SR`, while automatically driving `DATA2` (`TMS`) according to `PIN_SEL`:
+         * If `PIN_SEL = 0` (**Continue Shift**): Holds `DATA2` (`TMS`) at `0` for all `TICKS` cycles (used for the first chunks of multi-segment shifts >128 bits, keeping the TAP in `Shift-DR`/`Shift-IR`).
+         * If `PIN_SEL = 1` (**End of Shift / Exit1**): Holds `DATA2` (`TMS`) at `0` for the first `TICKS - 1` cycles, and automatically drives `DATA2` (`TMS`) to `1` on the final tick (`TICK_CNT == 1`) so the JTAG TAP transitions to `Exit1-DR`/`Exit1-IR` on the last bit.
 5. LANES ([9:8]):
 
    * How many data pins are shifted in parallel on each tick:
@@ -570,22 +571,26 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
       * DIR_MODE = TXRX (10): Shifts 2-bit TX out on DATA[1:0], and samples 2-bit RX from DATA[1:0] (PIN_SEL=0) or DATA[3:2] (PIN_SEL=1). PIN_SEL=0 is a loopback mode where the pins are read while being shifted out on the same pins.
    * When LANES = 4-bit (10):
       * Uses all 4 lanes DATA[3:0] (PIN_SEL is ignored).
-
-| LANES | DIR_MODE | PIN_SEL | TX Pins Driven (OE=1) | RX Pins Sampled | Typical Use Case |
+      
+| `LANES` | `DIR_MODE` | `PIN_SEL` | TX Pins Driven (`OE=1`) | RX Pins Sampled (`OE=0`) | Typical Use Case |
 | :--- | :--- | :---: | :--- | :--- | :--- |
-| 1-bit (00) | RX (00) | 0 | None (OE=0) | DATA0 | Half-duplex Read: I2C (SDA), 3-wire SPI, 1-Wire |
-| 1-bit (00) | RX (00) | 1 | None (OE=0) | DATA1 | 4-wire SPI Read-Only (MISO), UART RX (DATA1) |
-| 1-bit (00) | TX (01) | 0 | DATA0 | None | Half-duplex Write: I2C, 4-wire SPI MOSI, UART TX0 |
-| 1-bit (00) | TX (01) | 1 | DATA1 | None | Secondary TX channel (e.g., Dual UART TX1, 2nd 1-Wire) |
-| 1-bit (00) | TXRX (10) | 0 | DATA0 | DATA0 | 1-wire loopback / Open-drain bus arbitration check |
-| 1-bit (00) | TXRX (10) | 1 | DATA0 | DATA1 | Full-duplex 4-wire SPI (MOSI=DATA0, MISO=DATA1) |
-| 2-bit (01) | RX (00) | 0 | None (OE=0) | DATA[1:0] | Dual SPI (DSPI) Read on IO[1:0] |
-| 2-bit (01) | RX (00) | 1 | None (OE=0) | DATA[3:2] | Secondary Dual-Lane Read on DATA[3:2] |
-| 2-bit (01) | TX (01) | 0 | DATA[1:0] | None | Dual SPI (DSPI) Write on IO[1:0] |
-| 2-bit (01) | TX (01) | 1 | DATA[3:2] | None | Secondary Dual-Lane Write on DATA[3:2] |
-| 2-bit (01) | TXRX (10) | 0 | DATA[1:0] | DATA[1:0] | 2-lane loopback |
-| 2-bit (01) | TXRX (10) | 1 | DATA[1:0] | DATA[3:2] | Full-duplex Dual-Lane SPI (2 Out on [1:0], 2 In on [3:2]) |
-| 4-bit (10) | RX / TX | X | DATA[3:0] (if TX) | DATA[3:0] (if RX) | Quad SPI (QSPI IO[3:0]), SDIO 4-bit |
+| **1-bit (`00`)** | `RX` (`00`) | `0` | *(None)* | `DATA0` | Half-duplex 1-wire RX: I2C SDA, 3-wire SPI, 1-Wire |
+| **1-bit (`00`)** | `RX` (`00`) | `1` | *(None)* | `DATA1` | Read-only 4-wire SPI (`MISO`), UART `RX` |
+| **1-bit (`00`)** | `TX` (`01`) | `0` | `DATA0` | *(None)* | Half-duplex 1-wire TX, 4-wire SPI (`MOSI`), UART `TX` |
+| **1-bit (`00`)** | `TX` (`01`) | `1` | `DATA1` | *(None)* | Auxiliary/secondary 1-bit TX channel on `DATA1` |
+| **1-bit (`00`)** | `TXRX` (`10`) | `0` | `DATA0` | `DATA0` | 1-wire loopback / bidirectional open-drain bus monitor |
+| **1-bit (`00`)** | `TXRX` (`10`) | `1` | `DATA0` | `DATA1` | Standard 4-wire full-duplex SPI (`MOSI`/`MISO`) |
+| **1-bit (`00`)** | `JTAG` (`11`) | `0` | `DATA0` (`TDI`), `DATA2=0` (`TMS`) | `DATA1` (`TDO`) | JTAG multi-segment shift continue (`TMS=0` for all ticks) |
+| **1-bit (`00`)** | `JTAG` (`11`) | `1` | `DATA0` (`TDI`), `DATA2=0->1` (`TMS`) | `DATA1` (`TDO`) | JTAG shift + auto-exit to `Exit1` (`TMS=1` on final tick) |
+| **2-bit (`01`)** | `RX` (`00`) | `0` | *(None)* | `DATA[1:0]` | Dual SPI (`DSPI`) read on `IO[1:0]` |
+| **2-bit (`01`)** | `RX` (`00`) | `1` | *(None)* | `DATA[3:2]` | Dual-channel RX on `DATA[3:2]` |
+| **2-bit (`01`)** | `TX` (`01`) | `0` | `DATA[1:0]` | *(None)* | Dual SPI (`DSPI`) write on `IO[1:0]` |
+| **2-bit (`01`)** | `TX` (`01`) | `1` | `DATA[3:2]` | *(None)* | Dual-channel TX on `DATA[3:2]` |
+| **2-bit (`01`)** | `TXRX` (`10`) | `0` | `DATA[1:0]` | `DATA[1:0]` | 2-bit loopback / bus monitor |
+| **2-bit (`01`)** | `TXRX` (`10`) | `1` | `DATA[1:0]` | `DATA[3:2]` | Full-duplex Dual-Lane SPI (2 Out on `D[1:0]`, 2 In on `D[3:2]`) |
+| **4-bit (`10`)** | `RX` (`00`) | `X` | *(None)* | `DATA[3:0]` | Quad SPI (`QSPI`) read on `IO[3:0]` |
+| **4-bit (`10`)** | `TX` (`01`) | `X` | `DATA[3:0]` | *(None)* | Quad SPI (`QSPI`) write on `IO[3:0]` |
+| **4-bit (`10`)** | `TXRX` (`10`) | `X` | `DATA[3:0]` | `DATA[3:0]` | 4-bit loopback / bus monitor |
 
 7. TICKS ([6:0]):
 
