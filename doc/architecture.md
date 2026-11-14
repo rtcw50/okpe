@@ -571,7 +571,7 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
       * DIR_MODE = TXRX (10): Shifts 2-bit TX out on DATA[1:0], and samples 2-bit RX from DATA[1:0] (PIN_SEL=0) or DATA[3:2] (PIN_SEL=1). PIN_SEL=0 is a loopback mode where the pins are read while being shifted out on the same pins.
    * When LANES = 4-bit (10):
       * Uses all 4 lanes DATA[3:0] (PIN_SEL is ignored).
-      
+
 | `LANES` | `DIR_MODE` | `PIN_SEL` | TX Pins Driven (`OE=1`) | RX Pins Sampled (`OE=0`) | Typical Use Case |
 | :--- | :--- | :---: | :--- | :--- | :--- |
 | **1-bit (`00`)** | `RX` (`00`) | `0` | *(None)* | `DATA0` | Half-duplex 1-wire RX: I2C SDA, 3-wire SPI, 1-Wire |
@@ -613,6 +613,11 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
    * End of DATA_SEG (when TICKS completes):
       * If BIT_CNT != 0 (meaning a partial byte like 5 bits was shifted) and RX is enabled, RX_SR automatically pushes the partial byte to RX_FIFO!
 
+   * **End of `DATA_SEG` (Partial Byte Alignment when `BIT_CNT != 0`):**
+      * If `BIT_CNT != 0` (meaning a partial byte of $N < 8$ bits was received) and RX is enabled, `RX_SR` automatically flushes the partial byte to `RX_BUF`.
+      * Because `RX_SR` is a physical shift register:
+         * When `DIR = MSB` (`1`), incoming bits shift left into `RX_SR[0]`, so an $N$-bit partial byte is **LSB-aligned** in `RX_BUF` (occupying bits `[N-1 : 0]`, with upper bits `0`).
+         * When `DIR = LSB` (`0`), incoming bits shift right into `RX_SR[7]`, so an $N$-bit partial byte is **MSB-aligned** in `RX_BUF` (occupying bits `[7 : 8-N]`, with lower bits `0`; the host can right-justify via `byte >> (8 - N)`).
 ### WAIT_SEG
 
 Used when the protocol must wait for an external device to drive a pin to a specific state before continuing:
