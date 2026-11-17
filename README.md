@@ -49,6 +49,14 @@ Here's the process flow we'll follow:
   Phase 4: Co-Simulation with Verilator / Cocotb
      * Compare HDL against the  Golden Model cycle-by-cycle)
 
+# Installation and Prerequisites
+
+* python3
+* pytest
+* pytest-asyncio
+* python3-typing-extensions
+* python3-pip
+
 # Assembler and Simulator
 
 TBD.

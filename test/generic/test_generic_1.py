@@ -2,6 +2,7 @@ import os
 import sys
 import pytest
 import inspect
+import random
 
 sys.path.append("..")
 sys.path.append("../../simasm")
@@ -10,6 +11,7 @@ from okpe_asm import OKPE2Assembler
 from okpe_sim import OKPE2Simulator
 from test_framework import PythonSimBus, PinBus
 from generic_peripheral_model import GenericPeripheralModel
+from generic_serial_model import GenericSerialModel
 
 def swap_nibbles(value: int) -> int:
     """Swap the nibbles of an 8-bit integer."""
@@ -1309,6 +1311,189 @@ start_frame:
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: pe_done not seen!"
 
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG RX Sub-byte flush test
+# Permute over MSB,LSB and tick count 1..7
+@pytest.mark.parametrize("dir, ticks, expected_rx", 
+                         [
+                             ("MSB",1,0x1), 
+                             ("MSB",2,0x3), 
+                             ("MSB",3,0x6), 
+                             ("MSB",4,0xD), 
+                             ("MSB",5,0x1B), 
+                             ("MSB",6,0x37), 
+                             ("MSB",7,0x6F), 
+                             ("LSB",1,0x00),
+                             ("LSB",2,0x80),
+                             ("LSB",3,0xC0),
+                             ("LSB",4,0xE0),
+                             ("LSB",5,0xF0), 
+                             ("LSB",6,0x78),
+                             ("LSB",7,0xBC) 
+                             ],
+                         ids=["MSB_1", 
+                              "MSB_2",
+                              "MSB_3",
+                              "MSB_4",
+                              "MSB_5",
+                              "MSB_6",
+                              "MSB_7",
+                              "LSB_1",
+                              "LSB_2",
+                              "LSB_3",
+                              "LSB_4",
+                              "LSB_5",
+                              "LSB_6",
+                              "LSB_7",
+                              ])
+def test_DATA_SEG_2_1(dir, ticks, expected_rx, request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR={dir}
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS={ticks}
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 2 # TX periph is sending data only 
+    p_clk_pin = 0
+    p_rx_pin = 3
+    p_tx_pin = 2
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericSerialModel(bus,8,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+    periph.write_tx_sr(0xDE)
+
+    if dir == "MSB":
+        periph.set_MSB_first(True)
+    else:
+        periph.set_MSB_first(False)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        periph.sample()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
+    pe.step_cycle()
+    pe.step_cycle()
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    okpe_bytes = pe.host_read_rx_bytes(1)
+    print (f"PE received: {okpe_bytes[0]:#04x}")
+
+    data_valid = pe.host_read_rx_bytes(1) == [expected_rx]
+    assert True  ==  data_valid, "Error: OKPE failed to receive valid stream from Serial Peripheral!"
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG Multi-byte seamless shift 
+# Verify TX_HOLD reload TX_SR from TX FIFO 
+def test_DATA_SEG_2_2(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=32
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 1 # periph is receiving data, RX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = 2
+    p_tx_pin = 3
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericSerialModel(bus,32,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+    # Data to send
+    pe.host_write_tx_bytes([0xDE,0xAD,0xBE,0xEF])
+
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+
+    # Get past boot cycles
+    while not pe.pe_ready:
+        pe.step_cycle()
+
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        periph.sample()
+    # pe_done should be asserted at this point
+    if pe.pe_done == 1:
+        done = True
+    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    p_bytes = periph.read_rx_sr()
+    print (f"Serial peripheral received: {p_bytes:#04x}")
+
+    data_valid = p_bytes == 0xDEADBEEF 
+    assert True  ==  data_valid, "Error: Serial Periph failed to receive valid stream from OKPE!"
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: Engine never asserted pe_done!"
     
     print("\n[TEST PASSED] OKPE Master successfully completed")
     asm.reset()  # Reset the assembler state for the next test
