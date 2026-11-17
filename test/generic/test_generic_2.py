@@ -13,6 +13,7 @@ from okpe_sim import OKPE2Simulator
 from test_framework import PythonSimBus, PinBus
 from generic_peripheral_model import GenericPeripheralModel
 from generic_serial_model import GenericSerialModel
+from generic_serial_multilane_model import GenericSerialMultiLaneModel
 
 def swap_nibbles(value: int) -> int:
     """Swap the nibbles of an 8-bit integer."""
@@ -49,13 +50,26 @@ class Simulator:
         random.seed(17)
         self.src_buffer = list(random.randbytes(64))
         self.src_ptr = 32  # First 32 bytes preloaded below
+        self.rec_buffer = [0] * 64 
+        self.rec_ptr = 0
         self.pe = pe
         self.periph = periph
         self.done = False
-        self.half_strobe_event = asyncio.Event()
+        self.tx_half_strobe_event = asyncio.Event()
+        self.rx_half_strobe_event = asyncio.Event()
 
         # Preload the full 32-byte TX_BUF (Bytes 0..31)
         self.pe.host_write_tx_bytes(self.src_buffer[:32], offset=0)
+
+        # Preload the peripheral transmit buffer(long shift register)
+        # Generate 64 random bytes and shift the bytes into the peripheral's
+        # tx_sr.
+        random.seed(35)
+        self.p_src_buffer = list(random.randbytes(64)) 
+        v = 0
+        for i in range(64):
+            v = v | (self.p_src_buffer[i] << ((63-i)*8))
+        periph.write_tx_sr(v)
 
     async def simulate(self):
         self.done = False
@@ -73,7 +87,12 @@ class Simulator:
 
             if self.pe.tx_half_strobe:
                 # Signal the host refill task and yield so it can service the buffer
-                self.half_strobe_event.set()
+                self.tx_half_strobe_event.set()
+                await asyncio.sleep(0)
+
+            if self.pe.rx_half_strobe:
+                # Signal the host flush buffer task and yield so it can service the buffer
+                self.rx_half_strobe_event.set()
                 await asyncio.sleep(0)
 
             if self.pe.pe_done == 1:
@@ -82,14 +101,17 @@ class Simulator:
         # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
         self.pe.step_cycle()
         # Wake up the refill task so it can exit cleanly when self.done is True
-        self.half_strobe_event.set()
+        self.tx_half_strobe_event.set()
+        self.rx_half_strobe_event.set()
+        # This will cleanly allow flush_receive_trigger to see pe.pe_done and exit its loop
+        await asyncio.sleep(0)
 
 
 async def fill_write_trigger(sim: Simulator):
     """Host interrupt handler coroutine that refills the inactive 16B half-buffer."""
     while not sim.done:
-        await sim.half_strobe_event.wait()
-        sim.half_strobe_event.clear()
+        await sim.tx_half_strobe_event.wait()
+        sim.tx_half_strobe_event.clear()
 
         if sim.done or sim.src_ptr >= len(sim.src_buffer):
             continue
@@ -105,6 +127,28 @@ async def fill_write_trigger(sim: Simulator):
             sim.pe.host_write_tx_bytes(chunk, offset=16)
 
         sim.src_ptr += 16
+
+
+async def flush_receive_trigger(sim: Simulator):
+    """Host interrupt handler coroutine that flushes the inactive 16B half-buffer."""
+    while not sim.done:
+        await sim.rx_half_strobe_event.wait()
+        sim.rx_half_strobe_event.clear()
+
+        if sim.done or sim.rec_ptr >= len(sim.rec_buffer):
+            continue
+
+        if sim.pe.rx_buf_half == 1:
+            # PE just moved into Upper Half (16..31) -> Flush Lower Half (0..15)
+            print(f"[Cycle {sim.pe.cycle}] Host flushing Lower Half TX_BUF[0..15] into rec_buffer[{sim.rec_ptr}:{sim.rec_ptr+16}]")
+            sim.rec_buffer[sim.rec_ptr:sim.rec_ptr+16] = sim.pe.host_read_rx_bytes(16, offset=0)
+        else:
+            # PE just moved into Lower Half (0..15) -> Flush Upper Half (16..31)
+            print(f"[Cycle {sim.pe.cycle}] Host flushing Upper Half TX_BUF[16..31] into rec_buffer[{sim.rec_ptr}:{sim.rec_ptr+16}]")
+            sim.rec_buffer[sim.rec_ptr:sim.rec_ptr+16] = sim.pe.host_read_rx_bytes(16, offset=16)
+
+        sim.rec_ptr += 16
+
 
 
 @pytest.mark.asyncio
@@ -130,13 +174,13 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 1 # periph is receiving data, RX mode, on DATA0 (pin 2)
     p_clk_pin = 0
-    p_rx_pin = 2
-    p_tx_pin = 3
+    p_rx_pin = [2]
+    p_tx_pin = [3]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to collect 64 byte stream
-    periph = GenericSerialModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -161,6 +205,307 @@ start_frame:
     data_valid = p_bytes == sim.src_buffer 
     assert True  ==  data_valid, "Error: Serial Periph failed to receive valid stream from OKPE!"
  
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_1_2(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=IN P5=IN P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=TX LANES=2 PIN_SEL=0 TICKS=64
+    LOOP 3,start_frame ; 1 initial pass + 3 loop passes = 4 passes *  16 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 1 # periph is receiving data, RX mode, on DATA0,1 (pin 2,3)
+    p_clk_pin = 0
+    p_rx_pin = [2,3]
+    p_tx_pin = [4] 
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to collect 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer fill trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+        fill_write_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    p_bytes = list(periph.read_rx_sr().to_bytes(64, byteorder="big"))
+    print (f"Serial peripheral received: {p_bytes}")
+    print (f"Source data: {sim.src_buffer}")
+
+    data_valid = p_bytes == sim.src_buffer 
+    assert True  ==  data_valid, "Error: Serial Periph failed to receive valid stream from OKPE!"
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_1_3(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=TX LANES=4 PIN_SEL=0 TICKS=64
+    LOOP 1,start_frame ; 1 initial pass + 1 loop passes = 2 passes *  32 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 1 # periph is receiving data, RX mode, on DATA0,1,2,3 (pin 2,3,4,5)
+    p_clk_pin = 0
+    p_rx_pin = [2,3,4,5]
+    p_tx_pin = [6] 
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to collect 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer fill trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+        fill_write_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    p_bytes = list(periph.read_rx_sr().to_bytes(64, byteorder="big"))
+    print (f"Serial peripheral received: {p_bytes}")
+    print (f"Source data: {sim.src_buffer}")
+
+    data_valid = p_bytes == sim.src_buffer 
+    assert True  ==  data_valid, "Error: Serial Periph failed to receive valid stream from OKPE!"
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# Receive Buffer Flushing Tests
+#
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_1_4(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=OUT P4=OUT P5=OUT P6=OUT P7=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
+    LOOP 7,start_frame ; 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = [3]
+    p_tx_pin = [2]
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to emit 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer flush trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+        flush_receive_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    print (f"Serial OKPE received: {sim.rec_buffer}")
+    print (f"Source data: {sim.p_src_buffer}")
+
+    data_valid = sim.p_src_buffer == sim.rec_buffer 
+    assert True  ==  data_valid, "Error: Serial OKPE failed to receive valid stream from peripheral!"
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_1_5(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=OUT P5=OUT P6=OUT P7=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=2 PIN_SEL=0 TICKS=64
+    LOOP 3,start_frame ; 1 initial pass + 3 loop passes = 4 passes *  16 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = [4]
+    p_tx_pin = [2,3]
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to emit 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer flush trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+        flush_receive_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    print (f"Serial OKPE received: {sim.rec_buffer}")
+    print (f"Source data: {sim.p_src_buffer}")
+
+    data_valid = sim.p_src_buffer == sim.rec_buffer 
+    assert True  ==  data_valid, "Error: Serial OKPE failed to receive valid stream from peripheral!"
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_1_6(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=IN P5=IN P6=OUT P7=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=4 PIN_SEL=0 TICKS=64
+    LOOP 1,start_frame ; 1 initial pass + 1 loop passes = 2 passes *  32 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = [6]
+    p_tx_pin = [2,3,4,5]
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to emit 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer flush trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+        flush_receive_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    print (f"Serial OKPE received: {sim.rec_buffer}")
+    print (f"Source data: {sim.p_src_buffer}")
+
+    data_valid = sim.p_src_buffer == sim.rec_buffer 
+    assert True  ==  data_valid, "Error: Serial OKPE failed to receive valid stream from peripheral!"
 
         # 4. Host Verification: Assert completion and inspect RX FIFO
     assert sim.done, "Timeout: Engine never asserted pe_done!"
