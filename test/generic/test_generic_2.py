@@ -512,3 +512,137 @@ start_frame:
     
     print("\n[TEST PASSED] OKPE Master successfully completed")
     asm.reset()  # Reset the assembler state for the next test
+
+# Test TX_RST, outputs the same 8 bytes (tx_ptr resets on loop) on every 64 ticks
+#
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_2(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=64
+    LOOP 7,start_frame RST_TX ; 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 1 # periph is receiving data, RX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = [2]
+    p_tx_pin = [3]
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to collect 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer fill trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    # In this case, there are 64 ticks (8 bytes transmitted), but the TX_PTR
+    # is reset to 0 in the loop, so we keep transmitting the first 8 bytes.
+    # list of 64 bytes comprised of the first 8 elements of sim.src_buffer 
+    expected = sim.src_buffer[:8] * 8 
+    p_bytes = list(periph.read_rx_sr().to_bytes(64, byteorder="big"))
+    print (f"Serial peripheral received: {p_bytes}")
+    print (f"Source data: {sim.src_buffer}")
+    print (f"Expected: {expected}")
+
+    data_valid = p_bytes == expected 
+    assert True  ==  data_valid, "Error: Serial Periph failed to receive valid stream from OKPE!"
+ 
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+
+# Test RX_RST, receive buffer's first 8 bytes is continuously overwritten 
+# (rx_ptr resets on loop) on every 64 ticks. Receive buffer has last 8 bytes
+# from peripheral
+@pytest.mark.asyncio
+async def test_DATA_SEG_3_2_1(request):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=OUT P4=OUT P5=OUT P6=OUT P7=OUT
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
+    LOOP 7,start_frame RST_RX; reset rx_ptr on loop, 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
+    DONE NOTIFY
+    """
+
+ # Assemble and load
+    pe,asm = asm_and_load(prog)
+    p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
+    p_clk_pin = 0
+    p_rx_pin = [3]
+    p_tx_pin = [2]
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    # Large input shift register to emit 64 byte stream
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+
+    sim = Simulator(pe, periph)
+
+    # VCD filename 
+    fname = request.node.name +  ".vcd"
+
+    # Simulator and buffer flush trigger routines
+    await asyncio.gather(
+        sim.simulate(),
+#        flush_receive_trigger(sim)
+    )
+
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    
+    # Peripheral streams all 64 bytes, which are recycled into OKPE's first 8 FIFO bytes
+    expected = sim.p_src_buffer[56:64]
+    received = pe.host_read_rx_bytes(8, 0)
+    print (f"Serial OKPE received: {received}")
+    print (f"Source data: {sim.p_src_buffer}")
+    print (f"Expected: {expected}")
+
+    data_valid =  received == expected 
+    assert True  ==  data_valid, "Error: Serial OKPE failed to receive valid stream from peripheral!"
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert sim.done, "Timeout: Engine never asserted pe_done!"
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
