@@ -28,6 +28,10 @@ class PythonSimBus(PinBus):
         # External device driving the pin (overriding pullup if Low)
         self.pe.ext_drive[pin_idx & 0x7] = val
         self.pe.resolve_pads()
+
+    def release_pin(self, pin: int):
+        self.pe.ext_drive[pin & 0x7] = None
+        self.pe.resolve_pads()
         
     def step_cycle(self):
         self.pe.step_cycle()

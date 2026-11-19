@@ -37,6 +37,7 @@ def asm_and_load(prog: str):
 
 
 # Test for generic pulses and levels on SCLK and CS 
+# Note NOTIFY on final loop which cause pe_done on final sclk falling edge
 def test_generic_basic():
     basic_prog = """
 DEFINE SPI_BOOT_CONFIG
@@ -59,7 +60,7 @@ SPI_BOOT_CONFIG
 
 start_frame:
     SEND_13_PULSES
-    DONE NOTIFY 
+    DONE
     """
 
     # Assemble and load
@@ -84,24 +85,98 @@ start_frame:
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
         periph.sample([0,1], 4, 100)
-    # pe_done should be asserted at this point
-    if pe.pe_done == 1:
-        done = True
-    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
+        if pe.pe_done == 1:
+            done = True
+    # Step one extra cycle so pe_done pulse and CS_N is visible in VCD
     pe.step_cycle()
     cycles = pe.cycle - start_cyc
-    # cycles = pe.run_until_idle(500)
     pe.write_vcd(fname)
 
     # 3. Automated Assertions
     # p0 is the SCLK pin of a CONST segment
     p0_data_stream = periph.get_pinbuf_value(0)
-    data_valid = (p0_data_stream & 0b001010101010101010101010101010
-) == 0b001010101010101010101010101010
-    cs_valid = periph.get_pinbuf_value(1) == 0b100000000000000000000000000001
+    data_valid = p0_data_stream == 0b10101010101010101010101010100
+    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
   
  
-    #print (f"{p0_data_stream.bit_length()}")
+    print (f"{p0_data_stream:#b}")
+    print (f"{periph.get_pinbuf_value(1):#b}")
+
+        # 4. Host Verification: Assert completion and inspect RX FIFO
+    assert done, "Timeout: Engine never asserted pe_done!"
+
+    # Check that Peripheral heard 0x55 from OKPE
+    assert True  ==  data_valid, "Error: Peripheral failed to receive valid stream from OKPE!"
+    assert True  ==  cs_valid, "Error: Peripheral failed to receive valid cs value from OKPE!"
+
+    
+    print("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# Test for generic pulses and levels on SCLK and CS 
+# Note NOTIFY on final loop which cause pe_done on final sclk falling edge
+def test_generic_basic_1():
+    basic_prog = """
+DEFINE SPI_BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Send pulse without TX_SR data
+DEFINE SEND_13_PULSES
+@send_13:
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=1
+    LOOP 13,@send_13 NOTIFY
+ENDDEF
+
+
+; Program starts here (Word 0x00)
+SPI_BOOT_CONFIG
+
+start_frame:
+    SEND_13_PULSES
+    DONE NOTIFY
+    """
+
+    # Assemble and load
+    asm = OKPE2Assembler()
+    ram_image = asm.assemble(basic_prog)
+    pe = OKPE2Simulator()
+    pe.load_int_list(ram_image)
+
+    # Attach Bus and Peripheral Model
+    bus = PythonSimBus(pe)
+    periph = GenericPeripheralModel(bus)
+    pe.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+
+    # Preload periph to send 0x00 initially; 
+    fname = str(inspect.currentframe().f_code.co_name) + ".vcd"
+
+    # 2. Run the Program 
+    done = False
+    pe.trigger_go(reconfig=True)
+    start_cyc = pe.cycle
+    max_cycles = 500
+    while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+        periph.sample([0,1], 4, 100)
+    # Note extended pe_done pulse, due to NOTIFY on LOOP and DONE segments
+    if pe.pe_done == 1:
+        done = True
+    # Step one extra cycle so pe_done pulse and CS_N is visible in VCD
+    pe.step_cycle()
+    cycles = pe.cycle - start_cyc
+    pe.write_vcd(fname)
+
+    # 3. Automated Assertions
+    # p0 is the SCLK pin of a CONST segment
+    p0_data_stream = periph.get_pinbuf_value(0)
+    data_valid = p0_data_stream == 0b10101010101010101010101010100
+    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
+  
+ 
     print (f"{p0_data_stream:#b}")
     print (f"{periph.get_pinbuf_value(1):#b}")
 
@@ -166,10 +241,9 @@ start_frame:
     # 3. Automated Assertions
     # p0 is the SCLK pin of a CONST segment
     sclk_stream = periph.get_pinbuf_value(0)
-    data_valid = (sclk_stream & 0b110011001100110011001100110011001100110) == \
-    0b110011001100110011001100110011001100110
+    print (f"{sclk_stream:#b}")
+    data_valid = sclk_stream ==  0b11001100110011001100110011001100110011000
  
-    #print (f"{periph.get_pinbuf_value(0):#b}")
 
         # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: Engine never asserted pe_done!"
@@ -230,7 +304,7 @@ start_frame:
     # 3. Automated Assertions
     # p0 is the SCLK pin of a CONST segment
     sclk_stream = periph.get_pinbuf_value(0)
-    data_valid = sclk_stream == 0b111110000011111000001111100000111110000011111000001111100000111110000011111000001111100000111110
+    data_valid = sclk_stream == 0b11111000001111100000111110000011111000001111100000111110000011111000001111100000111110000011111000000
 
  
     #print (f"{periph.get_pinbuf_value(0):#b}")
@@ -279,33 +353,37 @@ start_frame:
     # 2. Run the Program 
     done = False
     pe.trigger_go(reconfig=True)
-    start_cyc = pe.cycle
     max_cycles = 1_000_000
+
+    # Get past boot cycles
+    while (not pe.pe_ready):
+        pe.step_cycle()
+
+    start_cyc = pe.cycle
+    print(f"Start cyc: {start_cyc}")
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-    # pe_done should be asserted at this point
+
     if pe.pe_done == 1:
         done = True
-    # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
-    pe.step_cycle()
+
     cycles = pe.cycle - start_cyc
-    #pe.write_vcd(fname)
+    pe.write_vcd(fname)
 
     # 3. Automated Assertions
     # 20Mhz system clock, desired 115200 baud rate
     # 20Mhz/115200 = 173.61 cycles/baud tick
-    # Actual baud cycles is 17361 (100 ticks * 173.61) (4 preamble + 1 fetch cycle
-    # = 17361 + 5 = 17366
-    data_valid = cycles == 17366 
-    #print (f"{cycles}") 
-
+    # Actual baud cycles is 17361 (100 ticks * 173.61) 
+    # Since pe_done fires (for DONE) one-half baud (tick) after last trailing edge,
+    # subtract 87 cycles (87 is 173.6/2)
+    data_valid = (cycles-87) == 17361 
+    print (f"Cycles: {cycles}") 
  
 
-        # 4. Host Verification: Assert completion and inspect RX FIFO
+    # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: Engine never asserted pe_done!"
 
-    # Check that Peripheral heard 0x55 from OKPE
-    assert True  ==  data_valid, "Error: Peripheral failed to receive valid stream from OKPE!"
+    assert True  ==  data_valid, "Error: Cycle count for 115200 baud rate is not correct!"
     
     print("\n[TEST PASSED] OKPE Master successfully completed")
     asm.reset()  # Reset the assembler state for the next test
@@ -595,9 +673,8 @@ start_frame:
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
         periph.sample([0,1], 5, 500)
-    # pe_done should be asserted at this point
-    if pe.pe_done == 1:
-        done = True
+        if pe.pe_done == 1:
+            done = True
     # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
     pe.step_cycle()
     cycles = pe.cycle - start_cyc
@@ -605,7 +682,7 @@ start_frame:
 
     # 3. Automated Assertions
     print (f"{periph.get_pinbuf_value(0):#b}")
-    data_valid = periph.get_pinbuf_value(0) == 0b1010
+    data_valid = periph.get_pinbuf_value(0) == 0b10100
 
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: pe_done not seen!"
@@ -659,9 +736,8 @@ start_frame:
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
         periph.sample([0,1], 5, 500)
-    # pe_done should be asserted at this point
-    if pe.pe_done == 1:
-        done = True
+        if pe.pe_done == 1:
+            done = True
     # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
     pe.step_cycle()
     cycles = pe.cycle - start_cyc
@@ -669,7 +745,7 @@ start_frame:
 
     # 3. Automated Assertions
     print (f"{periph.get_pinbuf_value(0):#b}")
-    data_valid = periph.get_pinbuf_value(0) == 0b1010101010101010101010101010101010
+    data_valid = periph.get_pinbuf_value(0) == 0b10101010101010101010101010101010100
 
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert done, "Timeout: pe_done not seen!"
@@ -840,14 +916,18 @@ start_frame:
 
 
     # 3. Automated Assertions
-#    print (f"{periph.get_pinbuf_value(2):#b}")
-    print (f"{periph.get_pinbuf_value(7).bit_count()}")
+    print (f"GPIO2 bit_count: {periph.get_pinbuf_value(2).bit_count()}")
+    print (f"GPIO3 bit_count: {periph.get_pinbuf_value(3).bit_count()}")
+    print (f"GPIO4 bit_count: {periph.get_pinbuf_value(4).bit_count()}")
+    print (f"GPIO5 bit_count: {periph.get_pinbuf_value(5).bit_count()}")
+    print (f"GPIO6 bit_count: {periph.get_pinbuf_value(6).bit_count()}")
+    print (f"GPIO7 bit_count: {periph.get_pinbuf_value(7).bit_count()}")
     data_valid = periph.get_pinbuf_value(2).bit_count()  == 256 
     data_valid = data_valid and periph.get_pinbuf_value(3).bit_count()  == 256 
     data_valid = data_valid and periph.get_pinbuf_value(4).bit_count()  == 256 
     data_valid = data_valid and periph.get_pinbuf_value(5).bit_count()  == 256 
     data_valid = data_valid and periph.get_pinbuf_value(6).bit_count()  == 256 
-    data_valid = data_valid and periph.get_pinbuf_value(7).bit_count()  == 255 
+    data_valid = data_valid and periph.get_pinbuf_value(7).bit_count()  == 256 
 
     # 4. Host Verification: Assert completion and inspect RX FIFO
     assert True  ==  data_valid, "Error: Peripheral failed to receive valid data from OKPE!"
@@ -1002,10 +1082,9 @@ start_frame:
         if pe.sample_pin(1) == 0:
             # Peripheral samples the shifted out bit on DATA0 
             periph.sample({gpio_pin}, 0, 500)
+        if pe.pe_done == 1:
+            done = True
         pe.step_cycle()
-    # pe_done should be asserted at this point
-    if pe.pe_done == 1:
-        done = True
     pe.step_cycle()
     cycles = pe.cycle - start_cyc
     pe.write_vcd(fname)

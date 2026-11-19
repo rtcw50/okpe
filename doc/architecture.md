@@ -117,7 +117,7 @@ The hardware looks at the top 2 bits CUR_SEG[15:14] (SEG_TYPE) and sets up the s
 * If SEG_TYPE == 11 (CTRL_SEG):
 
    * Executes immediately (no RUN_SEG ticks needed!):
-   * If NOTIFY == 1, pulses the pe_done output strobe for 1 cycle to tell the host the frame is finished.
+   * If NOTIFY == 1, pulses the pe_done output strobe for 1 system cycle to tell the host the frame is finished.
    * If RST_PTR == 1, resets TX_PTR = 0 and RX_PTR = 0.
    * Either Halts (returns FSM to IDLE, waiting for the next GO from the host) or Branches (SEG_PC <= TARGET_ADDR and fetches the next descriptor).
 
@@ -283,7 +283,7 @@ At the hardware module boundary, the Host interacts with OKPE2 via the following
 | `pe_abort` | Host $\rightarrow$ PE | Forces the engine back to `IDLE`, deasserts `CS_N`, and parks `SCLK`. |
 | `pe_busy` | PE $\rightarrow$ Host | High whenever the engine is actively executing (`BOOT`, `FETCH`, or `RUN` states). |
 | `pe_ready` | PE $\rightarrow$ Host | Signal asserted when boot is complete and state != `BOOT`. This indicates pins are configured and set to their post-boot state |
-| `pe_done` | PE $\rightarrow$ Host | Strobe asserted for 1 engine tick when a `CTRL_SEG` with `NOTIFY=1` completes. |
+| `pe_done` | PE $\rightarrow$ Host | Strobe asserted for 1 system cycle when a `CTRL_SEG` with `NOTIFY=1` completes. |
 | `tx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `TX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |
 | `rx_half_strobe` | PE $\rightarrow$ Host | Strobe asserted when `RX_PTR[4]` toggles (16-byte half-buffer boundary crossed). |
 | `tx_buf_half` | PE $\rightarrow$ Host | Current value of `TX_PTR[4]` (`0` = PE in lower 16B, `1` = PE in upper 16B). |
@@ -655,20 +655,18 @@ CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
 
 
    * DONE [RST_TX] [RST_RX] → CTRL_OP=00
-      * Halts PE operation and asserts pe_done signal
-      if NOTIFY is true (1). pe_done is not assert if NOTIFY
+      * Halts PE operation and asserts pe_done signal for 1 system cycle
+      if NOTIFY is true (1). pe_done is not asserted if NOTIFY
       is false (0)
       * CS_N is deasserted on the first phase clock execution of DONE execution.
       * SCLK is driven to configured CPOL idle state on 
       the first phase clock of DONE execution.
-      * Internal pe_done (if NOTIFY is true) is driven
-      high for one engine tick cycle after DONE execution cycle, therefore the PE engine tick clock is 
-      driven for 1 additional engine tick following DONE execution. 
+      * Internal pe_done (if NOTIFY is true) is driven high for one system cycle after DONE execution cycle. 
       * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
       * COUNT and TARGET_ADDR fields are unused and must
       be zero
    * JMP_AL <target_addr> [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=01
-      * Jumps to <target_addr> on next engine tick cycle, NOTIFY, if set, sets pe_done for 1 engine tick following the JMP_AL engine tick. 
+      * Jumps to <target_addr> on next engine tick cycle, NOTIFY, if set, sets pe_done for 1 system cycle following the JMP_AL engine tick. 
       * <target_addr> valid address range is 4..31. It is
       invalid to jump to configuration addresses 0..3.
       * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
@@ -681,7 +679,7 @@ CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
       invalid. JMP_CNT 17,<target_addr> is invalid. 
       Valid encoding values for COUNT or 0..15. Valid source
       <count> values are 1..16.
-      * NOTIFY, if set, sets pe_done for 1 engine tick following after the final JMP_CNT segment iteration. 
+      * NOTIFY, if set, sets pe_done for 1 system cycle following after the final JMP_CNT segment iteration. 
       * If RST_TX, RST_RX == 1, reset TX_PTR, RX_PTR to 0.
       The pointers are reset for each iteration of the
       loop.  This implies that the buffer pointers remain
@@ -689,6 +687,8 @@ CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
       * If RST_TX, RST_RX == 0, pointers are incremented
       during the JMP_CNT engine tick cycle. Pointers
       wrap around modulo the FIFO length.
+
+*  **NOTE `Consecutive NOTIFY on JMP_AL JMP_CNT and DONE will stretch the pe_done signal to 2 system cycles`**
 
 CTRL_OP = GPIO_WR(11)
 |[15:14] |	[13:12] | [11] | [10] |	[9:7]| [6:0] |

@@ -448,13 +448,11 @@ class OKPE2Simulator:
                     self._set_rx_ptr(0, check_strobe=False)
 
                 if ctrl_op == 0b00:  # DONE / HALT
-                    # DONE returns CS_N to 1, SCLK to CPOL idle, DATA pins retain last driven value 
-                    self.cs_n_out = 1
-                    self.sclk_out = self.cpol
-                    if notify:
-                        self.pe_done = 1
-                    self.state = self.STATE_IDLE
-                    return
+                 # Wait 1 half-tick (first phase clock of DONE) before deasserting CS_N and halting,
+                 # guaranteeing CS_N hold time after the final SCLK trailing edge!
+                    self.baud_phase = 0
+                    self.state = self.STATE_RUN
+                    return                   
                 elif ctrl_op == 0b01:  # JMP_AL / GOTO
                     if notify:
                         self.pe_done = 1
@@ -580,8 +578,17 @@ class OKPE2Simulator:
         seg_type = (self.cur_seg >> 14) & 0b11
         clk_en = (self.cur_seg >> 12) & 1
 
-        # CTRL_SEG GPIO_WR delay ticks
+        # CTRL_SEG (11): DONE hold half-tick or GPIO_WR delay ticks 
         if seg_type == 0b11:
+            ctrl_op = (self.cur_seg >> 12) & 0b11
+            if ctrl_op == 0b00:  # DONE / HALT first phase clock execution
+                notify = (self.cur_seg >> 11) & 1
+                self.cs_n_out = 1
+                self.sclk_out = self.cpol
+                if notify:
+                    self.pe_done = 1
+                self.state = self.STATE_IDLE
+                return
             if self.baud_phase == 0:
                 self.baud_phase = 1
             else:
