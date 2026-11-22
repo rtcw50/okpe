@@ -76,7 +76,7 @@ preamble.
 1. Cycle 0 (Word 0x0 -> CFG_CLK): Latches the integer and fractional
 clock divider registers and starts the baud-tick generator.
 
-2. Cycle 1 (Word 0x1 -> CFG_PINS): Configures the 8 GPIO pads (input, push-pull, or open-drain)
+2. Cycle 1 (Word 0x1 -> CFG_PINS): Configures the 8 GPIO pads (input, push-pull/tri-state, or open-drain)
 
 3. Cycle 2 (Word 0x2 -> CFG_PINMUX): Latches the pin routing (CS_N, 
 SCLK, DATA0 base) and configures DIR bit (MSB or LSB), and CPOL CPHA clock modes 
@@ -208,7 +208,7 @@ to effect the desired waveform shape on the configured pins.
 |RAM Word          |Name            |Content                                              |
 |------------------|----------------|-----------------------------------------------------|
 |0x00                |CFG_CLK         |[15:8] Integer prescaler, [7:0] Fractional prescaler |
-|0x01              |CFG_PINS        |Configure GPIO as input, output or open drain        |
+|0x01              |CFG_PINS        |Configure GPIO as input, output/tri-state or open drain        |
 |0x02              |CFG_PINMUX      |Pin routing word (as defined above)                  |
 |0x03              |RESERVED      |Reserved for future use |
 |0x04              |First Segment Descriptor|Execution starts here at PC=4                       |
@@ -387,8 +387,8 @@ Result: Every baud tick is either 173 or 174 cycles apart, delivering the exact 
 
 ### CFG_PINS Definition
 
-CFG_PINMUX determines the routing of signals to GPIO pins. CFG_PINS determines the physical 
-drive state of the GPIO pins. GPIOs may be configured as input, output, or open-drain pins.
+CFG_PINS determines the physical drive state of the GPIO pins. GPIOs may be configured as input, output, or open-drain pins.
+In contrast, CFG_PINMUX determines the routing of signals to GPIO pins. 
 
 Bits: 
 
@@ -402,13 +402,17 @@ The Encoding Behavior
 |Bits [1:0]	|Mode	   |Pad Driver Behavior (OE / Transistors)	|Typical Use Case |
 |-----------|--------|--------------------------------------------|-----------------|
 |00	|Input (High-Z)	|Output buffer completely disabled. Input line active.	|Standard inputs, MISO, RX lines|
-|01	|Output Push-Pull	|Actively drives both logic 0 (NMOS) and logic 1 (PMOS).	|High-speed clocks (SCK), MOSI, CS|
+|01	|Output Push-Pull,Tri-State if output disabled (OE=0)	|Actively drives both logic 0 (NMOS) and logic 1 (PMOS).	|High-speed clocks (SCK), MOSI, CS|
 |10	|Open-Drain	      |Drives 0 actively; releases to High-Z for 1 (relies on pull-up).|	I2C (SDA/SCL), 1-Wire|
 |11	|Reserved	|(Unused for now, or internal pull-up enabled)	|Future expansion |
 
-Pins may be configured as inputs, driven outputs, or essentially bi-directional open-drain pin
-with internal pull-ups. Open-drain outputs driven to 0 force a 0 onto the pin and driven to 1
+Pins may be configured as inputs, driven outputs, or essentially 
+bi-directional open-drain pins with internal pull-ups. 
+Open-drain outputs driven to 0 force a 0 onto the pin and driven to 1
 allow the pull-up to reach the 1 value as the pin pad remains in Hi-Z state.
+
+Note that pins configured as OUT but that have their output drivers 
+disabled (OE=0), are Hi-Z inputs and can be read. 
 
 
 ## Internal Registers

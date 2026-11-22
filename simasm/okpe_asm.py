@@ -294,7 +294,7 @@ class OKPE2Assembler:
                 return word, f"CFG_PINS 0x{word:04X}"
             kv = self.parse_kv_args(args, line_num, orig_line)
             word = 0
-            mode_map = {"IN": 0b00, "HIZ": 0b00, "OUT": 0b01, "PP": 0b01, "OD": 0b10, "RSVD": 0b11}
+            mode_map = {"IN": 0b00, "HIZ": 0b00, "OUT": 0b01, "IO": 0b01, "PP": 0b01, "OD": 0b10, "RSVD": 0b11}
             default_mode = mode_map.get(kv.get("DEFAULT", "IN"), 0b00)
             for pin in range(8):
                 key = f"P{pin}" if f"P{pin}" in kv else f"GPIO{pin}"

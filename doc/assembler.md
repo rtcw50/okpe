@@ -135,7 +135,8 @@ CFG_PINS <uint16>
 ```
 * **`P0` .. `P7`** (or **`GPIO0` .. `GPIO7`**): Sets the mode for a specific pin:
   * `IN` or `HIZ` (`00`): Input only (output buffer disabled / High-Z).
-  * `OUT` or `PP` (`01`): Push-Pull output (drives both `0` and `1`).
+  * `OUT` or `PP` or `IO` (`01`): Push-Pull output (drives both `0` and `1`) or 
+  tri-state inputs if the output driver is disabled (OE=0). 
   * `OD` (`10`): Open-Drain bidirectional pad (drives `0` actively; releases to High-Z on `1`).
   * `RSVD` (`11`): Reserved.
 * **`DEFAULT`** *(optional, default=`IN`)*: Mode assigned to any pin not explicitly listed.
