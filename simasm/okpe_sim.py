@@ -508,9 +508,10 @@ class OKPE2Simulator:
             oe = (seg_word >> 11) & 1
             pin_val = (seg_word >> 7) & 0xF
             self.tick_cnt = (seg_word & 0x7F) + 1
-            for i in range(4):
-                self.data_oe[i] = oe
-                self.data_out[i] = (pin_val >> i) & 1
+            if self.cpha == 0 or not clk_en:
+                for i in range(4):
+                    self.data_oe[i] = oe
+                    self.data_out[i] = (pin_val >> i) & 1
             self.state = self.STATE_RUN
 
         elif seg_type == 0b01:  # DATA_SEG
@@ -625,6 +626,12 @@ class OKPE2Simulator:
             if self.baud_phase == 0:
                 if clk_en:
                     self.sclk_out = 1 - self.cpol
+                    if self.cpha == 1:
+                         oe = (self.cur_seg >> 11) & 1
+                         pin_val = (self.cur_seg >> 7) & 0xF
+                         for i in range(4):
+                            self.data_oe[i] = oe
+                            self.data_out[i] = (pin_val >> i) & 1                           
                 self.baud_phase = 1
             else:
                 if clk_en:
