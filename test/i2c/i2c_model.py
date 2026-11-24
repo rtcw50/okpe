@@ -184,7 +184,6 @@ class I2CModel:
                 if len(self.rx_bytes) > 0:
                     # read in register value to be written ( 16 bits )
                     if self.have_regnum :
-                        #self.regfile.r[self.regfile.rp] = (self.regfile.r[self.regfile.rp] << 8) | self.rx_bytes[-1]
                         # Ack receipt of 16-bit word
                         if len(self.rx_bytes) == 2:
                             self.regfile.r[self.regfile.rp] = self.rx_bytes[0] << 8 | self.rx_bytes[1]
