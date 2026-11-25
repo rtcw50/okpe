@@ -552,6 +552,10 @@ When the sequencer hits a DATA_SEG word, the hardware Serializer/Deserializer (S
       * `11` = **JTAG Shift Mode (`JTAG`)**: Shifts `TX_SR` out on `DATA0` (`TDI`) and samples `DATA1` (`TDO`) into `RX_SR`, while automatically driving `DATA2` (`TMS`) according to `PIN_SEL`:
          * If `PIN_SEL = 0` (**Continue Shift**): Holds `DATA2` (`TMS`) at `0` for all `TICKS` cycles (used for the first chunks of multi-segment shifts >128 bits, keeping the TAP in `Shift-DR`/`Shift-IR`).
          * If `PIN_SEL = 1` (**End of Shift / Exit1**): Holds `DATA2` (`TMS`) at `0` for the first `TICKS - 1` cycles, and automatically drives `DATA2` (`TMS`) to `1` on the final tick (`TICK_CNT == 1`) so the JTAG TAP transitions to `Exit1-DR`/`Exit1-IR` on the last bit.
+
+   * `NOTE:` Non-Active Lane Retention: 
+   
+      DATA_SEG only modifies the Output Enable (OE) and output levels of the specific DATA[3:0] lane(s) selected by DIR_MODE, LANES, and PIN_SEL. Any DATA lane not actively targeted by the current DATA_SEG retains its previous OE and driven state from the preceding segment (for example, allowing DATA0 / UART TX to remain driven high at idle 1 while DATA1 / UART RX executes an RX-only DATA_SEG).
 5. LANES ([9:8]):
 
    * How many data pins are shifted in parallel on each tick:
@@ -640,9 +644,13 @@ WAIT_SEG shares the exact same top bits ([15:12]) as CONST_SEG and DATA_SEG:
    * CS_VAL ([13]): Maintains CS_N state while waiting.
    * CLK_EN ([12]): Usually 0 (hold clock idle while waiting), or 1 if polling synchronous clocks.
    * OE ([11]): 0 = Release DATA pins to High-Z while waiting; 1 = Keep holding previous DATA pin levels while waiting.
-   * POL ([10]): Target pin level to wait for (0 or 1).
+   * POL ([10]): Target pin level to wait for (0 or 1). Polled on every system cycle to ensure phase alignment with the baud tick.
    * PIN_IDX ([9:7]): Physical GPIO[7:0] pin to monitor.
    * TIMEOUT ([6:0]): 0 = Wait indefinitely until GPIO[PIN_IDX] == POL. Non-zero = Maximum ticks to wait before advancing anyway (prevents bus lockups!).
+
+   `NOTE:` Cycle-Accurate Edge Detection and Baud Alignment
+
+   While in WAIT_SEG, the hardware polls GPIO[PIN_IDX] == POL on every system clock (sys_clk) cycle rather than waiting for a divided baud tick. The instant the target pin condition is met, the fractional baud divider is reset to Phase 0 (time zero) and the sequencer immediately advances to the next segment, phase-locking subsequent baud ticks to asynchronous external edges (such as a UART Start bit). (If TIMEOUT > 0, the timeout counter still decrements once per baud tick.)
 
 ### CTRL_SEG
 

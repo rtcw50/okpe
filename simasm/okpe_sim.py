@@ -529,18 +529,28 @@ class OKPE2Simulator:
 
             tx_base = (lanes if (dir_mode == 0b01 and pin_sel == 1 and lanes < 4) else 0)
 
-            # Configure DATA[3:0] Output Enables
-            self.data_oe = [0, 0, 0, 0]
-            if dir_mode in (0b01, 0b10):  # TX Only or Full-Duplex TXRX
+            # Configure DATA[3:0] Output Enables only for the lanes used by this DATA_SEG
+            if dir_mode == 0b00:  # RX Only: disable OE only on the sampled RX lane(s)
+                rx_base = (lanes if (pin_sel == 1 and lanes < 4) else 0)
+                for i in range(lanes):
+                    self.data_oe[rx_base + i] = 0
+            elif dir_mode == 0b01:  # TX Only: enable OE on the driven TX lane(s)
                 for i in range(lanes):
                     self.data_oe[tx_base + i] = 1
-            elif dir_mode == 0b11:  # JTAG (DATA0=TDI Out, DATA1=TDO In, DATA2=TMS=0 Out)
+            elif dir_mode == 0b10:  # Full-Duplex TXRX
+                if pin_sel == 1 and lanes < 4:
+                    for i in range(lanes):
+                        self.data_oe[lanes + i] = 0
+                for i in range(lanes):
+                    self.data_oe[i] = 1
+            elif dir_mode == 0b11:  # JTAG (DATA0=TDI Out, DATA1=TDO In, DATA2=TMS Out)
                 self.data_oe[0] = 1
+                self.data_oe[1] = 0
                 self.data_oe[2] = 1
                 if pin_sel == 1 and self.tick_cnt == 1 and (self.cpha == 0 or not clk_en):
                     self.data_out[2] = 1
                 else:
-                    self.data_out[2] = 0               
+                    self.data_out[2] = 0
 
             # Load initial TX byte via holding register pipeline
             if dir_mode in (0b01, 0b10, 0b11):
@@ -741,7 +751,18 @@ class OKPE2Simulator:
 
         elif self.state == self.STATE_RUN:
             logging.info(f"{self.cycle}: STATE_RUN")
-            if self.step_baud_divider():
+            # If in WAIT_SEG, check pin condition on every system clock cycle
+            # so asynchronous edges (like UART Start bits) phase-align the baud divider!
+            if ((self.cur_seg >> 14) & 0b11) == 0b10:
+                pol = (self.cur_seg >> 10) & 1
+                pin_idx = (self.cur_seg >> 7) & 0x7
+                if self.sample_pin(pin_idx) == pol:
+                    self.sclk_out = self.cpol
+                    self._load_next_half_period(0)
+                    self.finish_segment()
+                elif self.step_baud_divider():
+                    self.step_run_segment_half_tick()
+            elif self.step_baud_divider():
                 self.step_run_segment_half_tick()
 
         self.pe_busy = 0 if self.state == self.STATE_IDLE else 1
