@@ -390,4 +390,20 @@ qspi_fast_read:
     CONST  CS=1 CLK=0 OE=0    VAL=0            TICKS=1    ; Deassert CS_N
     DONE   NOTIFY RST_TX RST_RX
 ```
+
+## 8.  Useful Macros
+
+The following list some useful macros that help in understanding OKPE
+
+###  RESET_RX_PTR
+
+OKPE's internal receive pointer (RX_PTR) or transmit pointer (TX_PTR) can be reset with the DONE control segment. DONE, however, halts the OKPE machinery and puts it in the idle state. To reset RX_PTR or TX_PTR, one can use a GOTO (JMP_AL) segment to the next segment. Recall that GOTO or JMP_AL is a zero cycle jump due to prefetching if the jump is to waveform generating segment (DATA_SEG or CONST_SEG). After partial shifts into RX or out of TX, the shift registers are flushed, but the RX_PTR and TX_PTR remain incremented. The following macro resets RX_PTR with zero cycle overhead.
+
 ```
+DEFINE RESET_RX_PTR
+    GOTO @NEXTSEG RST_RX
+@NEXTSEG
+ENDDEF
+```
+
+

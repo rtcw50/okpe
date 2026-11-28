@@ -258,7 +258,7 @@ class OKPE2Assembler:
                 if pc >= self.MAX_WORDS:
                     raise AsmError(exp_line_num, f"Program exceeds {self.MAX_WORDS} words (0x00..0x1F)", exp_orig)
                 self.statements.append((exp_line_num, exp_stmt, exp_orig))
-                print (f"{exp_line_num} {exp_stmt}")
+                print (f"{exp_line_num:#4d}:{pc:#04x} {exp_stmt}")
                 pc += 1
 
         if in_macro is not None:
