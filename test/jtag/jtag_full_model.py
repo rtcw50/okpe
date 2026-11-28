@@ -129,7 +129,7 @@ class JTAGFullModel:
         self.REG_BYPASS = JTAGRegType(1) 
         self.REG_IR = JTAGRegType(4) 
         self.REG_IDCODE = JTAGRegType(32) 
-        self.device_idcode = 0xABCD1235
+        self.device_idcode = 0xABCD1234
 
         self.state = "TestLogicReset"  # initial state
         self.REG_IR._hold = self.INST_IDCODE # default instruction
