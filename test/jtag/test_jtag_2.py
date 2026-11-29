@@ -89,8 +89,9 @@ start_frame:
     jtag = JTAGFullModel(bus,tck,tdi,tdo,tms)
 
 
-    # 0xD: SAMPLE/PRELOAD JTAG instruction which shifts into BSR
-    # Remainder: 32-bits of DATA to shift in.
+    # 0xD: IDCODE JTAG instruction  
+    # IDCODE is captureed and shifted out.
+    # Shifted in data is not used.
     pe.host_write_tx_bytes([0xD,0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
 
     # VCD filename 
@@ -125,6 +126,7 @@ start_frame:
     okpe_bytes = pe.host_read_rx_bytes(4)
     for i in okpe_bytes:
         print (f"{i:#04x}")
+    # Check pre-determined IDCODE (hardcoded in JTAGFullModel: 0xABCD1234)
     data_valid = pe.host_read_rx_bytes(4) == [0x34,0x12,0xCD,0xAB]
     assert True  ==  data_valid, "Error: OKPE failed to receive valid stream from JTAG!"
 
