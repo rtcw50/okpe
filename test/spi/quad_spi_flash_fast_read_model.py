@@ -108,6 +108,7 @@ class QuadSPIFlashFastReadModel:
         # The flash memory model - initialize 32 bytes with random data at arbitrary address 
         self.flash_memory = SparseMemory24Bit() 
         self.FLASH_ADDRESS = 0xc1a550                         # Arbitrary address in 24-bit flash
+        self.flash_read_address = 0                           # The flash address to read from (written by OKPE in 3 nibbles)
         self.flash_byte_ptr = self.FLASH_ADDRESS              # Flash memory address incrementer
         self.flash_memory.map_region(self.FLASH_ADDRESS, 64)  # A 64 byte chunk to write/read from
         random.seed(44)
@@ -134,19 +135,21 @@ class QuadSPIFlashFastReadModel:
     # Shifts values from one or more pins into rx_sr
     # Pin values are shifted in the order of their list 
     def _shift_in(self, pins: list[int]):
-        for p in pins:
+        # In MSB-first multi-lane mode, higher-numbered DATA pin is shifted in first
+        ordered_pins = reversed(pins) if self.MSB_first else pins 
+        for p in ordered_pins:
             bit_in = self.bus.read_pin(p) & 1
             self.rx_sr = (self.rx_sr << 1) | bit_in
             self.n_rx_bits = self.n_rx_bits + 1
 
-        if self.MSB_first:
-            self.byte_val = ((self.byte_val << 1) | bit_in) & 0xFF
-        else:
-            self.byte_val = ((self.byte_val >> 1) | (bit_in << 7)) & 0xFF
+            if self.MSB_first:
+                self.byte_val = ((self.byte_val << 1) | bit_in) & 0xFF
+            else:
+                self.byte_val = ((self.byte_val >> 1) | (bit_in << 7)) & 0xFF
 
-        if self.n_rx_bits % 8 == 0:
-            self.rx_bytes.append(self.byte_val)
-            self.byte_val = 0
+            if self.n_rx_bits % 8 == 0:
+                self.rx_bytes.append(self.byte_val)
+                self.byte_val = 0
 
     def _leading_edge(self, sck: int) -> bool:
         """Transition from CPOL (idle) to 1 - CPOL (active)."""
@@ -184,19 +187,18 @@ class QuadSPIFlashFastReadModel:
                 if self._check_cmd_byte():
                     self.state = self.STATE_ADDR
                     self.rx_bytes.clear() # empty byte accumulator
-          #      else:
-          #          self.state = self.STATE_UNSUPPORTED
         elif self.state == self.STATE_ADDR:
             print(f"STATE_ADDR")
             shift_pins = self.data_pins # 4 pins supply nibbles of 24-bit address (6 nibbles)
             self._shift_in(shift_pins) 
             if len(self.rx_bytes) == 3:
-                self.address =  (self.rx_bytes[0] << 16) | (self.rx_bytes[1] << 8) | self.rx_bytes[2]
+                self.flash_read_address =  (self.rx_bytes[0] << 16) | (self.rx_bytes[1] << 8) | self.rx_bytes[2]
                 self.rx_bytes.clear()
                 self.state = self.STATE_WAIT
                 self.clk_count = 0
         elif self.state == self.STATE_WAIT:
             print(f"STATE_WAIT")
+            self.clk_count = self.clk_count + 1
             if self.clk_count == 8:
                 self.state = self.STATE_WRITEOUT
                 self.clk_count = 0
@@ -209,8 +211,8 @@ class QuadSPIFlashFastReadModel:
 
             # 2 nibbles per byte, so only load tx_sr once per byte 
             if self.tx_nibble_count & 1 == 0:
-                read_byte = self.flash_memory.read_byte(self.flash_byte_ptr)
-                self.flash_byte_ptr = self.flash_byte_ptr + 1
+                read_byte = self.flash_memory.read_byte(self.flash_read_address)
+                self.flash_read_address = self.flash_read_address + 1
                 self.write_tx_sr(read_byte)
 
             # DATA3 has the MSB, so reverse the pin order
@@ -253,7 +255,6 @@ class QuadSPIFlashFastReadModel:
 
         if self._trailing_edge(sck):
             self._write_advance()
-            self.clk_count = self.clk_count + 1
 
 
         self.last_clk = sck 

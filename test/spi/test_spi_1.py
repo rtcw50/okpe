@@ -139,7 +139,7 @@ qspi_fast_read:
     for i in range(32):
         from_spi.append(qspi.flash_memory.read_byte(qspi.FLASH_ADDRESS+i))
 
-    to_spi =[0xEB,0x1C,0xA5,0x50] # CMD:0xEB, ADDR: 0x1CA550  
+    to_spi =[0xEB,0xC1,0xA5,0x50] # CMD:0xEB, ADDR: 0xC1A550  
     pe.host_write_tx_bytes(to_spi)  # Preload TX FIFO 
 
     fname = request.node.name + ".vcd"
