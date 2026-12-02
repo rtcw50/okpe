@@ -10,7 +10,10 @@ VERILOG_SOURCES += $(SRC_DIR)/tt_um_okpe.sv
 VERILOG_SOURCES += $(PWD)/tb.sv
 
 TOPLEVEL = tb
-MODULE = cocotb_okpe
+# Add all protocol test subdirectories to PYTHONPATH
+export PYTHONPATH := $(PWD):$(PWD)/sanity:$(PWD)/generic
+#MODULE = cocotb_okpe
+MODULE = cocotb_sanity,cocotb_generic_1
 
 EXTRA_ARGS += --trace --trace-structs -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-UNOPTFLAT
 COMPILE_ARGS += -CFLAGS "-std=c++17"
