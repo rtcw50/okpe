@@ -117,12 +117,17 @@ class TTHostBridgeDriver:
         }
 
     async def run_until_idle(self, max_cycles: int = 50000, on_cycle_cb=None) -> int:
+        # match wait_ready() behavior from okpe_sim.py, but with optional callback on each cycle
+        while not self.read_status()["pe_ready"]:
+            await RisingEdge(self.dut.clk)
+            await Timer(1, units="ns")  # Wait for uo_out to settle
+
         for cyc in range(max_cycles):
             await RisingEdge(self.dut.clk)
             await Timer(1, units="ns")  # Wait for uo_out to settle
-            if on_cycle_cb is not None:
-                on_cycle_cb()
             status = self.read_status()
+            if on_cycle_cb is not None and status["pe_ready"]:
+                on_cycle_cb()
             if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
                 return cyc
         raise TimeoutError(f"OKPE2 did not return to IDLE within {max_cycles} cycles")
@@ -250,14 +255,14 @@ start_frame:
     asm = OKPE2Assembler()
     ram_image = asm.assemble(prog)
 
-    bus = CocotbBus(dut)
-    periph = GenericPeripheralModel(bus,host)
+    bus = CocotbBus(dut, host)
+    periph = GenericPeripheralModel(bus)
 
     await host.load_int_list(ram_image)
     await host.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
 
     await host.trigger_go(reconfig=True)
-    await host.run_until_idle(on_cycle_cb=periph.sample([0,1],4,100))
+    await host.run_until_idle(on_cycle_cb=lambda: periph.sample([0,1]))  # Sample SCLK and CS_N pins into pinbuf
     rtl_rx = await host.host_read_rx_bytes(1)
 
 
@@ -265,7 +270,7 @@ start_frame:
     # p0 is the SCLK pin of a CONST segment
     p0_data_stream = periph.get_pinbuf_value(0)
     data_valid = p0_data_stream == 0b10101010101010101010101010100
-    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
+    cs_valid = periph.get_pinbuf_value(1) ==  0b0000000000000000000000000000001
   
  
     dut._log.info(f"p0_data_stream: {p0_data_stream:#b}")

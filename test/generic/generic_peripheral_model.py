@@ -38,7 +38,6 @@ class GenericPeripheralModel:
     # drive pins to a value, input: {pinidx:value, pinidx:value,... }
     def drive(self, pins: dict):
         for pin,value in pins.items():
-            print(f"Peripheral driving GPIO{pin} with value {value} at cycle {self.bus.pe.cycle}")
             self.bus.write_pin(pin, value)
 
     # return the bit value in pinbuf for pinidx at bit position at_position

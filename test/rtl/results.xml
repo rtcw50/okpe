@@ -1,10 +1,8 @@
 <testsuites name="results">
   <testsuite name="all" package="all">
-    <property name="random_seed" value="1796243615" />
-    <testcase name="test_bridge_ram_read_write_and_spi_loopback" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="135" time="0.023720741271972656" sim_time_ns="11000.001" ratio_time="463729.2264132192" />
-    <testcase name="test_jtag_auto_exit_and_loop" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="175" time="0.015467643737792969" sim_time_ns="8000.001" ratio_time="517208.77048991923" />
-    <testcase name="test_generic_basic" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="217" time="0.015155315399169922" sim_time_ns="8200.001" ratio_time="541064.3582151465">
-      <failure message="Test failed with RANDOM_SEED=1796243615" />
-    </testcase>
+    <property name="random_seed" value="1796252400" />
+    <testcase name="test_bridge_ram_read_write_and_spi_loopback" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="140" time="0.02543783187866211" sim_time_ns="11000.001" ratio_time="432426.8299464262" />
+    <testcase name="test_jtag_auto_exit_and_loop" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="180" time="0.01616668701171875" sim_time_ns="8000.001" ratio_time="494844.7999395942" />
+    <testcase name="test_generic_basic" classname="cocotb_okpe" file="/home/jrusso/Documents/Projects/okpe2/test/rtl/cocotb_okpe.py" lineno="222" time="0.023168087005615234" sim_time_ns="10600.001" ratio_time="457525.94926939305" />
   </testsuite>
 </testsuites>
