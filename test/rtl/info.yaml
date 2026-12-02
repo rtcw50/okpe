@@ -1,0 +1,55 @@
+# Tiny Tapeout project information (IHP SG13CMOS5L shuttle)
+project:
+  title:        "OKPE2 Programmable Serial Protocol Engine"
+  author:       "OKPE2 Team"
+  discord:      ""
+  description:  "Patent-clean waveform segment descriptor & autonomous SerDes engine supporting SPI, QSPI, I2C, UART, and JTAG."
+  language:     "SystemVerilog"
+  clock_hz:     20000000       # 20 MHz default system clock (supports up to 50+ MHz)
+
+  # 8x4 tile allocation for March 2027 IHP CMOS5L shuttle
+  tiles: "8x4"
+
+  # Top module name must start with "tt_um_"
+  top_module:  "tt_um_okpe"
+
+  # List your Verilog / SystemVerilog source files here (relative to ./src)
+  source_files:
+    - "okpe_core.sv"
+    - "tt_host_bridge.sv"
+    - "tt_um_okpe.sv"
+
+# The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
+pinout:
+  # Inputs (RP2040 -> OKPE2 Host Bridge)
+  ui[0]: "host_payload[0] / rd_ram_sel"
+  ui[1]: "host_payload[1]"
+  ui[2]: "host_payload[2]"
+  ui[3]: "host_payload[3]"
+  ui[4]: "host_payload[4]"
+  ui[5]: "host_stb (toggle strobe)"
+  ui[6]: "host_mode[0]"
+  ui[7]: "host_mode[1]"
+
+  # Outputs (OKPE2 Host Bridge -> RP2040)
+  uo[0]: "pe_ready / ram_rdata[0]"
+  uo[1]: "pe_busy / ram_rdata[1]"
+  uo[2]: "pe_done_sticky / ram_rdata[2]"
+  uo[3]: "tx_buf_half / ram_rdata[3]"
+  uo[4]: "rx_buf_half / ram_rdata[4]"
+  uo[5]: "tx_half_sticky / ram_rdata[5]"
+  uo[6]: "rx_half_sticky / ram_rdata[6]"
+  uo[7]: "host_ack / ram_rdata[7]"
+
+  # Bidirectional pins (OKPE2 Protocol GPIOs 0..7)
+  uio[0]: "gpio[0] (default SCLK)"
+  uio[1]: "gpio[1] (default CS_N)"
+  uio[2]: "gpio[2] (default DATA0 / MOSI / SDA / TDI)"
+  uio[3]: "gpio[3] (default DATA1 / MISO / TDO)"
+  uio[4]: "gpio[4] (default DATA2 / WP_N / TMS)"
+  uio[5]: "gpio[5] (default DATA3 / HOLD_N)"
+  uio[6]: "gpio[6] (aux GPIO)"
+  uio[7]: "gpio[7] (aux GPIO)"
+
+# Do not change!
+yaml_version: 6
