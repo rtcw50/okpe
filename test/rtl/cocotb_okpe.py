@@ -4,14 +4,18 @@ from typing import List, Optional, Union
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge
+from cocotb.triggers import ClockCycles, RisingEdge, Timer
 
 # Allow importing okpe_sim.py, okpe_asm.py, test_framework.py, and protocol BFMs
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT_DIR, "simasm"))
 sys.path.insert(0, os.path.join(ROOT_DIR, "test"))
+sys.path.insert(0, os.path.join(ROOT_DIR, "test/generic"))
  
 from okpe_sim import OKPE2Simulator
+from okpe_asm import OKPE2Assembler
+from test_framework import CocotbBus
+from generic_peripheral_model import GenericPeripheralModel
 
 
 class TTHostBridgeDriver:
@@ -112,9 +116,12 @@ class TTHostBridgeDriver:
             "host_ack": (val >> 7) & 1,
         }
 
-    async def run_until_idle(self, max_cycles: int = 50000) -> int:
+    async def run_until_idle(self, max_cycles: int = 50000, on_cycle_cb=None) -> int:
         for cyc in range(max_cycles):
             await RisingEdge(self.dut.clk)
+            await Timer(1, units="ns")  # Wait for uo_out to settle
+            if on_cycle_cb is not None:
+                on_cycle_cb()
             status = self.read_status()
             if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
                 return cyc
@@ -204,3 +211,71 @@ async def test_jtag_auto_exit_and_loop(dut):
     rtl_rx = await host.host_read_rx_bytes(1)
 
     assert rtl_rx == golden_rx == [0xFF], f"JTAG RX mismatch: RTL={rtl_rx}, Golden={golden_rx}"
+
+# Test for generic pulses and levels on SCLK and CS 
+# Note NOTIFY on final loop which cause pe_done on final sclk falling edge
+@cocotb.test()
+async def test_generic_basic(dut):
+
+    prog = """
+DEFINE SPI_BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Send pulse without TX_SR data
+DEFINE SEND_13_PULSES
+@send_13:
+    CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=1
+    LOOP 13,@send_13 NOTIFY
+ENDDEF
+
+
+; Program starts here (Word 0x00)
+SPI_BOOT_CONFIG
+
+start_frame:
+    SEND_13_PULSES
+    DONE
+    """
+    clock = Clock(dut.clk, 50, units="ns")
+    cocotb.start_soon(clock.start())
+
+    host = TTHostBridgeDriver(dut)
+    await host.reset()
+
+    # Assemble and load
+    asm = OKPE2Assembler()
+    ram_image = asm.assemble(prog)
+
+    bus = CocotbBus(dut)
+    periph = GenericPeripheralModel(bus,host)
+
+    await host.load_int_list(ram_image)
+    await host.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+
+    await host.trigger_go(reconfig=True)
+    await host.run_until_idle(on_cycle_cb=periph.sample([0,1],4,100))
+    rtl_rx = await host.host_read_rx_bytes(1)
+
+
+    # 3. Automated Assertions
+    # p0 is the SCLK pin of a CONST segment
+    p0_data_stream = periph.get_pinbuf_value(0)
+    data_valid = p0_data_stream == 0b10101010101010101010101010100
+    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
+  
+ 
+    dut._log.info(f"p0_data_stream: {p0_data_stream:#b}")
+    dut._log.info(f"cs_value: {periph.get_pinbuf_value(1):#b}")
+
+    # Check that Peripheral heard 0x55 from OKPE
+    assert True  ==  data_valid, f"Error: Peripheral failed to receive valid stream from OKPE!"
+    assert True  ==  cs_valid, f"Error: Peripheral failed to receive valid cs value from OKPE!"
+
+    
+    dut._log.info("\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+

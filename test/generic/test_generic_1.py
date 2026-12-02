@@ -35,6 +35,13 @@ def asm_and_load(prog: str):
     pe.load_int_list(ram_image)
     return pe,asm
 
+def wait_ready(pe: OKPE2Simulator, max_cycles: int = 500):
+    start_cyc = pe.cycle
+    while not pe.pe_ready and (pe.cycle - start_cyc) < max_cycles:
+        pe.step_cycle()
+    if not pe.pe_ready:
+        raise TimeoutError("Timeout: Engine never asserted pe_ready!")
+
 
 # Test for generic pulses and levels on SCLK and CS 
 # Note NOTIFY on final loop which cause pe_done on final sclk falling edge
@@ -82,9 +89,11 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
+    
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0,1], 4, 100)
+        periph.sample([0,1])
         if pe.pe_done == 1:
             done = True
     # Step one extra cycle so pe_done pulse and CS_N is visible in VCD
@@ -96,7 +105,7 @@ start_frame:
     # p0 is the SCLK pin of a CONST segment
     p0_data_stream = periph.get_pinbuf_value(0)
     data_valid = p0_data_stream == 0b10101010101010101010101010100
-    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
+    cs_valid = periph.get_pinbuf_value(1) ==  0b0000000000000000000000000000001
   
  
     print (f"{p0_data_stream:#b}")
@@ -159,9 +168,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0,1], 4, 100)
+        periph.sample([0,1])
     # Note extended pe_done pulse, due to NOTIFY on LOOP and DONE segments
     if pe.pe_done == 1:
         done = True
@@ -174,7 +184,7 @@ start_frame:
     # p0 is the SCLK pin of a CONST segment
     p0_data_stream = periph.get_pinbuf_value(0)
     data_valid = p0_data_stream == 0b10101010101010101010101010100
-    cs_valid = periph.get_pinbuf_value(1) ==  0b1000000000000000000000000000001
+    cs_valid = periph.get_pinbuf_value(1) ==  0b0000000000000000000000000000001
   
  
     print (f"{p0_data_stream:#b}")
@@ -227,9 +237,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0], 5, 100)
+        periph.sample([0])
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -290,9 +301,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 1000 
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0], 5, 1000)
+        periph.sample([0])
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -356,8 +368,7 @@ start_frame:
     max_cycles = 1_000_000
 
     # Get past boot cycles
-    while (not pe.pe_ready):
-        pe.step_cycle()
+    wait_ready(pe)
 
     start_cyc = pe.cycle
     print(f"Start cyc: {start_cyc}")
@@ -426,9 +437,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 1_000_000
+    wait_ready(pe)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0], 5, 1000)
+        periph.sample([0])
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -501,50 +513,48 @@ start_frame:
     start_cyc = pe.cycle
     max_cycles = 1_000_000
     # Get through boot cycles
-    while pe.state == pe.STATE_BOOT and (pe.cycle - start_cyc) < max_cycles:
-        pe.step_cycle()
-
+    wait_ready(pe)
 
     # Step through each CONST_SEG, checking the pins
     #CONST_SEG CLK=1 CS=0 OE=0 VAL=0 TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
 
 
     #CONST_SEG CLK=1 CS=0 OE=1 VAL=0 TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
 
     
     # CONST_SEG CLK=1 CS=0 OE=0 VAL=0xF TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
 
 
     # CONST_SEG CLK=1 CS=0 OE=1 VAL=0xF TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
 
     # CONST_SEG CLK=1 CS=0 OE=0 VAL=0xA TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
     # CONST_SEG CLK=1 CS=0 OE=1 VAL=0xA TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
     # CONST_SEG CLK=1 CS=0 OE=0 VAL=0x5 TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
     # CONST_SEG CLK=1 CS=0 OE=1 VAL=0x5 TICKS=1
     pe.step_cycle()
     pe.step_cycle()
-    periph.sample([2,3,4,5], 5, 1000)
+    periph.sample([2,3,4,5])
 
     data_valid = periph.get_pinbuf_value(2) == 0b10111011
     data_valid = data_valid & (periph.get_pinbuf_value(3) == 0b10111110)
@@ -604,9 +614,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0,1], 4, 100)
+        periph.sample([0,1])
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -670,9 +681,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0,1], 5, 500)
+        periph.sample([0,1])
         if pe.pe_done == 1:
             done = True
     # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
@@ -733,9 +745,10 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 500
+    wait_ready(pe, max_cycles)
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        periph.sample([0,1], 5, 500)
+        periph.sample([0,1])
         if pe.pe_done == 1:
             done = True
     # Step one extra cycle so pe_done pulse return-to-zero is visible in VCD
@@ -902,10 +915,14 @@ start_frame:
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
     max_cycles = 100_000 
+    wait_ready(pe, max_cycles)
+    # wait 12 cycles for all pin initializations to complete
+    for _ in range(12):
+        pe.step_cycle()
+
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        # Note we start sampling at cycle 17 (after all pin initializations)
-        periph.sample([2,3,4,5,6,7], 17, 100_000)
+        periph.sample([2,3,4,5,6,7])
     # pe_done should be asserted at this point
     if pe.pe_done == 1:
         done = True
@@ -979,8 +996,7 @@ start_frame:
     max_cycles = 500
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -988,7 +1004,7 @@ start_frame:
         if pe.sample_pin(1) == 0:
             # MSB first, drive pin DATA0 (2) with the next bit of drive_data
             print(f"OKPE: Reading GPIO{gpio_pin} with bit {(7-i)}:{get_bit(drive_data, 7-i):01b} of {drive_data:#b} at cycle {pe.cycle}")
-            periph.drive({gpio_pin:get_bit(drive_data, 7-i)}, 5, 500)
+            periph.drive({gpio_pin:get_bit(drive_data, 7-i)})
             i = (i + 1) % 8
 
         if pe.pe_done:
@@ -1071,8 +1087,7 @@ start_frame:
     pe.host_write_tx_bytes([seed_value])  # Preload TX FIFO with the seed value
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
     # step through the first fetch cycle
     pe.step_cycle()
 
@@ -1081,7 +1096,7 @@ start_frame:
         print(f"OKPE: Cycle {pe.cycle}, State {pe.state}, pe_done {pe.pe_done}, cs_n {pe.sample_pin(1)}, sclk {pe.sample_pin(0)}, data0 {pe.sample_pin(gpio_pin)}")
         if pe.sample_pin(1) == 0:
             # Peripheral samples the shifted out bit on DATA0 
-            periph.sample({gpio_pin}, 0, 500)
+            periph.sample({gpio_pin})
         if pe.pe_done == 1:
             done = True
         pe.step_cycle()
@@ -1156,8 +1171,7 @@ start_frame:
     periph_drive_pin = 2 if pin_sel == 0 else 3
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -1165,7 +1179,7 @@ start_frame:
         if pe.sample_pin(1) == 0:
             # MSB first, drive pin DATA0 (2) with the next bit of drive_data
             print(f"OKPE: Reading GPIO{periph_drive_pin} with bit {(7-i)}:{get_bit(drive_data, 7-i):01b} of {drive_data:#b} at cycle {pe.cycle}")
-            periph.drive({periph_drive_pin:get_bit(drive_data, 7-i)}, 5, 500)
+            periph.drive({periph_drive_pin:get_bit(drive_data, 7-i)})
             i = (i + 1) % 8
 
         if pe.pe_done:
@@ -1245,8 +1259,7 @@ start_frame:
     periph_drive_pins = [3, 2] if pin_sel == 0 else [5, 4]
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -1257,7 +1270,7 @@ start_frame:
             for pin in periph_drive_pins:
                 driven_bit_index = 7 - (i * 2 + periph_drive_pins.index(pin))
                 print(f"OKPE: Reading GPIO{pin} with bit {(driven_bit_index)}:{get_bit(drive_data, driven_bit_index):01b} of {drive_data:#b} at cycle {pe.cycle}")
-                periph.drive({pin:get_bit(drive_data, driven_bit_index)}, 5, 500)
+                periph.drive({pin:get_bit(drive_data, driven_bit_index)})
             i = (i + 1) % 4
 
         if pe.pe_done:
@@ -1301,7 +1314,7 @@ start_frame:
                              "M_SCLK1_PINSEL1", 
                              "M_SCLK0_PINSEL0", 
                              "M_SCLK0_PINSEL1",
-                             "L_SCLK1_PINSEL0", 
+                             "L_SCLK1_PINSEL0",
                              "L_SCLK1_PINSEL1", 
                              "L_SCLK0_PINSEL0", 
                              "L_SCLK0_PINSEL1" ])
@@ -1355,8 +1368,7 @@ start_frame:
     periph_drive_pins = [0,7,6,5]  # DATA3, DATA2, DATA1, DATA0
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -1365,12 +1377,12 @@ start_frame:
             # MSB first, drive pin DATA with the next bit of drive_data
             # RX_SR shifts in 4 bits per TICK, we drive the upper nibble of 
             # the seed_value on the first cycle, and the lower nibble on the second cycle. 
-            # DATA0 gets the least significant bit of the nibble, 
+            # DATA0 gets the least(function) bit_count: Any significant bit of the nibble, 
             # and DATA3 gets the most significant bit of the nibble.
             for pin in periph_drive_pins:
                 driven_bit_index = 7 - (i * 4 + periph_drive_pins.index(pin))
                 print(f"OKPE: Reading GPIO{pin} with bit {(driven_bit_index)}:{get_bit(drive_data, driven_bit_index):01b} of {drive_data:#b} at cycle {pe.cycle}")
-                periph.drive({pin:get_bit(drive_data, driven_bit_index)}, 5, 500)
+                periph.drive({pin:get_bit(drive_data, driven_bit_index)})
             i = (i + 1) % 2
 
         if pe.pe_done:
@@ -1473,8 +1485,7 @@ start_frame:
     max_cycles = 500
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -1548,8 +1559,7 @@ start_frame:
     max_cycles = 500
 
     # Get past boot cycles
-    while not pe.pe_ready:
-        pe.step_cycle()
+    wait_ready(pe, max_cycles)
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
