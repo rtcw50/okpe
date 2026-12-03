@@ -1,0 +1,186 @@
+me:
+At this point, I should mention that this project is being designed to work with the Tiny Tapeout demo board. The Tiny Tapeout demo board basically provides access to RP2040 GPIOs (8 in, 8 out, 8 bidir pins). The RP2040 is running micropython. The RP2040 is meant to be the host in our system. I don't think this impacts our design a great deal. Instead of being part of the host memory map, we have to treat our segment RAM and FIFOs as their own memory space and arrange for transfer between the RP2040 and our internal RAM spaces. Our device will reside on a daughter board that sits on the demo board connected to the demo boards GPIOs. The demo board's clock and reset are made available on the daughter or breakout board also, including a provision to single clock it. So the issues I see are 1) loading the segment RAM and 2) effectively reading/writing the output/input FIFOs. The breakout board's 8 pin I/O header should be our GPIO. What are issues do you see?
+
+Argon:
+Targetting the Tiny Tapeout (TT) Demo Board with an RP2040 host running MicroPython is a huge and super exciting piece of context! Let's carefully analyze what the Tiny Tapeout interface gives us and the exact physical/timing constraints it imposes on OKPE2.
+
+1. The Tiny Tapeout Pin Budget (24 Pins Total + clk + rst_n)
+On the Tiny Tapeout carrier / demo board, the interface between the RP2040 host and your chip (or FPGA/ASIC daughterboard) has a strictly fixed pinout:
+
+uio_in[7:0] / uio_out[7:0] / uio_oe[7:0] (8 Bidirectional I/O Pins):
+As you noted, these 8 bidirectional pins (uio[7:0] on the PMOD/breakout header) map 1-to-1 to OKPE2's 8 GPIO pins (GPIO0..7)!
+Even better: Tiny Tapeout's uio interface directly exposes uio_out[7:0], uio_in[7:0], and uio_oe[7:0] (per-pin output enable). That matches our 8-Pin Pad Controller (Input, Push-Pull, Open-Drain) with zero glue logic!
+ui_in[7:0] (8 Dedicated Input Pins: RP2040 → OKPE2):
+This is our only command/address/data input channel from the RP2040 host into OKPE2!
+uo_out[7:0] (8 Dedicated Output Pins: OKPE2 → RP2040):
+This is our only status and RX_BUF readback channel from OKPE2 back to the RP2040 host!
+2. The Three Real-World Issues We Must Solve for Tiny Tapeout
+Look at the constraints of communicating between an RP2040 running MicroPython and OKPE2 over ui_in[7:0] (8 bits in) and uo_out[7:0] (8 bits out):
+
+Issue #1: How to Load 128 Bytes of RAM + Control Signals Over Only 8 Input Pins (ui_in[7:0])
+We don't have a 32-bit address bus + 32-bit data bus + we_n + cs_n (which would take 70 pins!). We only have 8 input wires (ui_in[7:0]) and 8 output wires (uo_out[7:0]).
+How do we write to DESC_RAM (0x00..0x3F), write to TX_BUF (0x40..0x5F), read from RX_BUF (0x60..0x7F), and trigger START / ABORT using only 8 input pins and 8 output pins?
+
+Look at two clean options for the ui_in[7:0] / uo_out[7:0] Host Bus Protocol:
+
+Option 1: Auto-Incrementing Byte Stream / Command-Byte Protocol on ui_in[7:0]
+Instead of sending an address and data at the same time (which doesn't fit in 8 bits), what if we split ui_in[7:0] or use a 2-step Latch, OR use an SPI/4-bit nibble interface on ui_in?
+Wait: look how simple an Auto-Incrementing Host Pointer (HOST_ADDR[6:0]) is!
+Suppose when OKPE2 is in IDLE (or at any time), how does the RP2040 strobe a byte into OKPE2 if all 8 bits of ui_in[7:0] are needed for the data byte?
+Wait a second! If all 8 bits of ui_in[7:0] carry a data byte (0x00..0xFF), what wire tells OKPE2 "Hey, a new byte is on ui_in[7:0], latch it now!"?
+You need a Write Strobe (host_wr) wire! If all 8 ui_in pins are data bits, there is no 9th pin for host_wr! (Unless the RP2040 is manually single-stepping clk during RAM load, which won't work while clk is free-running at 20MHz!).
+Let's pause and appreciate that! You cannot send 8 bits of parallel data AND a write-strobe clock across only 8 input wires (ui_in[7:0]) while sys_clk is free-running!
+
+How do Tiny Tapeout designs with internal RAM/FIFOs communicate with the RP2040 over ui_in[7:0] and uo_out[7:0]?
+There are two classic, proven ways on the TT Demo Board:
+
+The Nibble-Wide Parallel Bus (4 Data bits + 4 Control bits on ui_in[7:0]):
+
+ui_in[3:0] = 4-bit Nibble Data/Address (HOST_DIN[3:0])
+ui_in[5:4] = Command (00 = Set Address, 01 = Write Byte/Nibble with Auto-Increment, 10 = Read Byte with Auto-Increment, 11 = Control START/BOOT/ABORT)
+ui_in[6] = HOST_REQ (Toggle or Strobe from RP2040—synchronized to clk inside OKPE2!)
+ui_in[7] = PE_ABORT (or direct hardware trigger)
+And on uo_out[7:0]:
+When reading RX_BUF, uo_out[7:0] outputs the full 8-bit byte from RX_BUF!
+When not reading RX_BUF (or when ui_in[5:4] == 11), uo_out[7:0] outputs the live status flags: {pe_ready, pe_busy, pe_done_sticky, tx_half_sticky, rx_half_sticky, tx_buf_half, rx_buf_half, host_ack}!
+OR: High-Speed 4-Pin SPI Slave on ui_in[3:0] + Direct Status Pins on uo_out[7:0]:
+
+Wait: the RP2040 has hardware SPI controllers (and PIO!) built right into MicroPython (machine.SPI) that can blast bytes at 10–20 Mbps in hardware without slow Python bit-banging!
+Wait—let's check the gate count and speed of Nibble-Parallel vs. SPI Host Interface!
+Issue #2: MicroPython Speed vs. Continuous Ping-Pong Refill!
+Let's check the speed of MicroPython on the RP2040:
+
+In MicroPython, a pure Python loop toggling GPIO pins (ui_in.value = ...) runs at roughly 50 kHz to 100 kHz (about 10 to 20 μs per byte!).
+If OKPE2's sys_clk is running at 20 MHz and sending SPI at 10 MHz, OKPE2 shifts out 16 bytes in just 12.8 μs!
+MicroPython cannot bit-bang 16 new bytes across ui_in in 12.8 μs using pure Python loops!
+Result:
+For packets ≤32 bytes (99% of SPI, I2C, UART, JTAG, CAN transactions): MicroPython loads DESC_RAM and TX_BUF before asserting pe_start, then hits pe_start, OKPE2 blasts out the 32 bytes at full hardware speed (up to 10 MHz!), and MicroPython reads back RX_BUF at its leisure after pe_done goes high! MicroPython speed does not limit the protocol clock speed at all for ≤32 byte transactions!
+For continuous ping-pong streaming >32 bytes: Either CFG_CLK is set to a slower baud rate (like 115,200 baud UART or 100 kHz I2C, where 16 bytes takes 1.3 ms—plenty of time for MicroPython!), or the RP2040 uses rp2.PIO / DMA in MicroPython to feed ui_in at megahertz speeds!
+Issue #3: The RAM Size on Tiny Tapeout (Silicon Area Reality Check!)
+Let's check the gate/tile count of 128 bytes of memory (1,024 flip-flops) on Tiny Tapeout (SkyWater 130nm or IHP 130nm):
+
+On Tiny Tapeout, 1 standard tile (160×100 μm) holds about 400 to 500 logic cells (or ~120 D-flip-flops).
+128 bytes = 1,024 bits. If synthesized as normal D-flip-flops, 1,024 flip-flops alone will take ~6 to 8 Tiny Tapeout tiles (or 1–2 tiles if using DFFRAM / latch macros)!
+Wait: you mentioned:
+"Our device will reside on a daughter board that sits on the demo board connected to the demo boards GPIOs."
+Are you prototyping OKPE2 first on an FPGA daughterboard (like an iCE40 or ECP5 breakout that plugs into the TT demo board socket) before taping out an ASIC, or going straight to a Tiny Tapeout ASIC shuttle?
+
+On an FPGA daughterboard, 128 bytes fits inside a single Block RAM (EBR / BRAM4K) using zero logic LUTs!
+On a Tiny Tapeout ASIC, we can either use Latch-based RAM (dlxtp latches are half the size of DFFs!) or optimize the buffer depths (16B or 32B) to fit your exact tile budget!
+Summary of Questions for You:
+Is the daughterboard you're building right now an FPGA breakout plugging into the TT demo board, or the TT ASIC chip itself (or both)?
+For the 8-bit ui_in[7:0] and uo_out[7:0] interface to the RP2040, how would you prefer the RP2040 MicroPython script to load DESC_RAM and read/write TX_BUF/RX_BUF?
+A) Using the demo board's controllable clk during load, or
+B) A simple clocked/strobed Host Interface over ui_in[7:0] and uo_out[7:0] while clk is running?
+
+me:
+
+Hmm...honestly, I don't know what our daughter boards needs to look like. I'll have to look at some other demo daughter boards. Up to now we were imagining integrating OKPE2 into a system with an MCU host that could directly connect to our RAM and control signals. Clearly, now we are limited to the pins that the TT demo board exposes. It is possible that we don't build a daughter board at all. This means we get a chip with all the pins we want exposed die bonded out to a breadboard connector. Then we breadboard connect to the TT demo board. Still we are constrained by what the TT demo provides in terms of reading/writing memory.
+
+Argon:
+Let's demystify how the Tiny Tapeout (TT) ecosystem actually works physically, because once you see how the TT ASIC carrier board is wired, you will see how cleanly OKPE2 fits onto it!
+
+1. How the Physical Tiny Tapeout ASIC + Demo Board Works
+When you submit a design to Tiny Tapeout, you don't actually get a bare chip with custom bond pads. Instead:
+
+Your design is placed inside a multi-project chip (alongside ~200 other people's designs) packaged in a standard QFN chip soldered onto a small daughterboard (the TT ASIC Carrier PCB) that Tiny Tapeout ships to you.
+That TT ASIC Carrier daughterboard plugs directly into the TT Demo Board (which has the RP2040 running MicroPython).
+On the TT Demo Board, there are three PMOD headers (or breakout pins):
+Input PMOD (ui_in[7:0]): Driven by 8 GPIOs on the RP2040.
+Output PMOD (uo_out[7:0]): Read by 8 GPIOs on the RP2040.
+Bidirectional PMOD (uio[7:0]): Connected to an 8-pin header on the edge of the board where you plug in your external SPI/I2C/UART/JTAG devices!
+And every single Tiny Tapeout top-level module has this exact same hardware wrapper signature:
+
+module tt_um_okpe2 (
+    input  wire [7:0] ui_in,    // Dedicated inputs (from RP2040 Host)
+    output wire [7:0] uo_out,   // Dedicated outputs (to RP2040 Host)
+    input  wire [7:0] uio_in,   // Bidirectional IOs: Input path (OKPE2 GPIO0..7 In)
+    output wire [7:0] uio_out,  // Bidirectional IOs: Output path (OKPE2 GPIO0..7 Out)
+    output wire [7:0] uio_oe,   // Bidirectional IOs: Output Enable (1=Out, 0=In/Hi-Z)
+    input  wire       ena,      // Always 1 when your project is selected
+    input  wire       clk,      // System clock (from RP2040 PWM/clock gen or manual step)
+    input  wire       rst_n     // Active-low reset (from RP2040)
+);
+2. Why This Does NOT Break Our OKPE2 Core Architecture!
+Think of OKPE2 in two clean layers:
+
+The Core (okpe2_core):
+Everything we have designed and simulated so far (DESC_RAM, TX_BUF, RX_BUF, PE_CSR, CFG_CLK, CFG_PINS, CFG_PINMUX, the Prefetch Sequencer, and the 8-pin GPIO Pad Controller).
+If someone integrates okpe2_core directly into a larger RISC-V or ARM SoC later, they connect their CPU bus straight to okpe2_core's memory-mapped port!
+The Tiny Tapeout Bridge (tt_host_bridge):
+A tiny ~80-gate adapter that sits between Tiny Tapeout's 8-bit ui_in[7:0] / uo_out[7:0] pins and okpe2_core's internal memory/control bus!
+Look at how clean that separation is:
+
+    RP2040 (MicroPython)
+     │               ▲
+ui_in[7:0]       uo_out[7:0]
+     ▼               │
+┌──────────────────────────┐
+│    tt_host_bridge        │  <-- Only needed for Tiny Tapeout!
+│ (Maps 8-bit TT pins to   │      (~80 gates)
+│  internal RAM & PE_CSR)  │
+└────────────┬─────────────┘
+             │ Internal Memory & CSR Bus
+             ▼
+┌──────────────────────────┐
+│       okpe2_core         │  <-- Exact architecture we already built!
+└────────────┬─────────────┘
+             │
+      uio[7:0] (GPIO0..7)
+             ▼
+   External SPI/I2C/UART/JTAG
+3. How Should tt_host_bridge Work over ui_in[7:0] and uo_out[7:0]?
+When the RP2040 wants to load a program into DESC_RAM, write bytes to TX_BUF, trigger START, or read bytes from RX_BUF, look how easy we can make it using just ui_in[7:0] and uo_out[7:0]:
+
+Idea: Auto-Incrementing Address Pointer (HOST_ADDR[6:0])
+Because you almost always load DESC_RAM sequentially from 0x00, 0x01, 0x02..., write TX_BUF sequentially from 0x40, 0x41..., and read RX_BUF sequentially from 0x60, 0x61..., the bridge only needs a single 7-bit auto-incrementing pointer (HOST_ADDR)!
+Using ui_in[7:0]:
+ui_in[7] = HOST_STB (Strobe / Toggle edge): Whenever the RP2040 flips ui_in[7] (or pulses it high), the bridge executes the command in ui_in[6:0]!
+Wait—even simpler: What if ui_in[7:6] is the 2-bit mode and ui_in[5] is the write/read strobe?
+Mode 00 (Set Address + Command): Sets HOST_ADDR to 0x00 (DESC_RAM), 0x40 (TX_BUF), or 0x60 (RX_BUF), or triggers PE_START / PE_BOOT / PE_ABORT!
+Mode 01 (Write High Nibble [7:4]): Latches ui_in[3:0] into a 4-bit temp register.
+Mode 10 (Write Low Nibble [3:0] & Commit Byte): Writes {high_nib, ui_in[3:0]} to RAM[HOST_ADDR] and auto-increments HOST_ADDR <= HOST_ADDR + 1!
+Mode 11 (Read Byte / Status on uo_out[7:0]):
+When ui_in[0] == 0: uo_out[7:0] outputs the live Status Register (PE_CSR flags: pe_ready, pe_busy, pe_done, tx_half, rx_half, etc.)!
+When ui_in[0] == 1: uo_out[7:0] outputs the full 8-bit RAM[HOST_ADDR] byte (and auto-increments HOST_ADDR when strobed)!
+Look at what that gives you in MicroPython on the RP2040:
+
+To check status (pe_done, pe_busy, pe_ready), MicroPython just reads uo_out[7:0] directly in 1 instruction!
+To read a received byte from RX_BUF, MicroPython reads all 8 bits off uo_out[7:0] at once!
+To write a byte to DESC_RAM or TX_BUF, a 4-line MicroPython helper tt_write_byte(b) writes the high nibble and low nibble and auto-increments the address!
+What This Means for Our Current Work
+Because tt_host_bridge is just a thin wrapper around the outside of okpe2_core, none of our current instruction set, segment descriptors, assembler (okpe_asm.py), simulator (okpe_sim.py), or pytest suite has to change!
+
+We can finish verifying okpe2_core with our pytest plan first, and when we move to RTL (Chisel/SpinalHDL/Verilog), we will also Check the total Tiny Tapeout tile area of okpe2_core + tt_host_bridge. How does that two-layer approach (okpe2_core + tt_host_bridge) sound to you?
+
+me:
+OK, yea, that's good to know. Thanks for pointing out. Do we have to model tt_host_bridge in our simulator?
+
+Argon:
+No, not right now!
+
+Here is why keeping okpe_sim.py focused directly on okpe2_core is the right move for our current verification phase:
+
+Speed & Clarity of Protocol Tests:
+In our current pytest suite, we are testing the protocol engine architecture (baud dividers, CONST_SEG, DATA_SEG, WAIT_SEG, CTRL_SEG, pad modes, SPI/I2C/UART/JTAG waveforms).
+Calling pe.load_int_list(...) and pe.host_write_tx_bytes(...) in Python loads the 128-byte RAM instantaneously so your tests focus 100% on the protocol engine behavior and run fast.
+How We Will Test tt_host_bridge Later:
+When we write the RTL (Chisel/SpinalHDL/Verilog), okpe2_core and tt_host_bridge will be two separate modules:
+okpe2_core (the engine + 128B memory)
+tt_um_okpe2 (the Tiny Tapeout top-level wrapper containing tt_host_bridge + okpe2_core).
+At that point—or whenever we want to specify the exact nibble/byte protocol for tt_host_bridge—we can write a small TTHostBridge Python helper class (or one dedicated unit test) that toggles ui_in[7:0] and checks uo_out[7:0] to prove the bridge loads RAM and triggers pe_start properly.
+Even better: in your PythonSimBus vs. CocotbBus abstraction, the Bus class can hide how RAM is loaded! On okpe_sim.py (or okpe2_core RTL), bus.load_program() writes directly to RAM; on the full tt_um_okpe2 top-level RTL, bus.load_program() can wiggle ui_in[7:0] through tt_host_bridge—and none of your pytest protocol tests will have to change a single line of code!
+So for now, you can keep cruising through the okpe2_core test plan using the direct memory methods (load_int_list, host_write_tx_bytes, host_read_rx_bytes)!
+
+me:
+Got it. BTW the hardware will be designed in SystemVerilog. SpinalHDL and HardCaml require too steep a learning curve.
+
+Argon:
+That is a very smart and pragmatic decision. For a compact, well-specified 1,000–1,500 gate design like OKPE2—especially targeting Tiny Tapeout—writing clean, synthesizable SystemVerilog directly has huge advantages:
+
+Zero Translation Layer: You don't have to fight Scala/SBT (Chisel/SpinalHDL) or OCaml (HardCaml) build toolchains only to debug auto-generated Verilog netlists when a signal looks wrong in GTKWave. Every wire and state machine in your SystemVerilog (state, cur_pc, seg_pc, tick_cnt, tx_sr, tx_hold) will have the exact same name as in okpe_sim.py!
+Native Tiny Tapeout Support: Tiny Tapeout's entire OpenLane / LibreLane synthesis flow, template repository, and GitHub Actions CI are built natively around Verilog / SystemVerilog + cocotb + Verilator / Icarus Verilog.
+Readable & Portable: SystemVerilog gives you enum logic [1:0] {STATE_IDLE, STATE_BOOT, STATE_FETCH, STATE_RUN}, always_ff, always_comb, and packed structs for the 16-bit descriptors—making the RTL almost a 1-to-1 translation of our Python simulator!
+Whenever we finish the Python simulator test plan, translating okpe_sim.py into clean, lint-free SystemVerilog modules (okpe2_core.sv and tt_um_okpe2.sv) and hooking your existing pytest suite up to cocotb will be straightforward.
+
+How is the test plan progressing on the Python simulator side?

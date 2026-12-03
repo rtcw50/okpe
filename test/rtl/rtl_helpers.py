@@ -103,6 +103,16 @@ class TTHostBridgeDriver:
     async def trigger_abort(self):
         await self._strobe(mode=0b00, payload=0b0101)
 
+    def send_abort_now(self):
+        """Non-blocking abort: flips ui_in[5] with ABORT command; main loop clocks it in."""
+        self.stb_state ^= 1
+        self.dut.ui_in.value = (0b00 << 6) | ((self.stb_state & 0x1) << 5) | 0b0101
+
+    def clear_sticky_flags(self):
+        """Clears sticky flags in uo_out[7:0] by sending a CLEAR_STICKY command."""
+        self.stb_state ^= 1
+        self.dut.ui_in.value = (0b00 << 6) | ((self.stb_state & 0x1) << 5) | 0b0111
+
     def read_status(self) -> dict:
         val = int(self.dut.uo_out.value) & 0xFF
         return {
