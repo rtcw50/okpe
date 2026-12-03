@@ -72,7 +72,6 @@ class CocotbBus(PinBus):
 
     def read_pin(self, pin_idx: int) -> int:
         vec = int(self.dut.resolved_gpio.value)
-        print(f"Peripheral reading dut GPIO{pin_idx} logic value {vec >> (pin_idx & 0x7) & 1}") 
         return (vec >> (pin_idx & 0x7)) & 1
 
     def write_pin(self, pin_idx: int, val: int):

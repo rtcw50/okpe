@@ -122,7 +122,7 @@ class TTHostBridgeDriver:
             await RisingEdge(self.dut.clk)
             await Timer(1, units="ns")  # Wait for uo_out to settle
 
-        for cyc in range(max_cycles):
+        for cyc in range(1,max_cycles):
             await RisingEdge(self.dut.clk)
             await Timer(1, units="ns")  # Wait for uo_out to settle
             status = self.read_status()
