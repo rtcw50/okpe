@@ -120,11 +120,11 @@ class TTHostBridgeDriver:
         # match wait_ready() behavior from okpe_sim.py, but with optional callback on each cycle
         while not self.read_status()["pe_ready"]:
             await RisingEdge(self.dut.clk)
-            await Timer(1, units="ns")  # Wait for uo_out to settle
+            await Timer(1, unit="ns")  # Wait for uo_out to settle
 
         for cyc in range(max_cycles):
             await RisingEdge(self.dut.clk)
-            await Timer(1, units="ns")  # Wait for uo_out to settle
+            await Timer(1, unit="ns")  # Wait for uo_out to settle
             status = self.read_status()
             if on_cycle_cb is not None and status["pe_ready"]:
                 on_cycle_cb()
@@ -143,7 +143,7 @@ async def test_bridge_ram_read_write_and_spi_loopback(dut):
     Verifies tt_host_bridge RAM loading, TX_BUF write, SPI Mode 0 full-duplex
     loopback on DATA0 (GPIO2), and RX_BUF readback against okpe_sim.py.
     """
-    clock = Clock(dut.clk, 50, units="ns")  # 20 MHz
+    clock = Clock(dut.clk, 50, unit="ns")  # 20 MHz
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -183,7 +183,7 @@ async def test_jtag_auto_exit_and_loop(dut):
     Verifies DATA_SEG in JTAG mode (DIR_MODE=11, PIN_SEL=1 auto-TMS on final tick)
     and CTRL_SEG LOOP (JMP_CNT) matching okpe_sim.py.
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -245,7 +245,7 @@ start_frame:
     SEND_13_PULSES
     DONE
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)

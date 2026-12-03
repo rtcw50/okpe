@@ -5,7 +5,7 @@ from typing import List, Union
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, RisingEdge, Timer
+from cocotb.triggers import ClockCycles, FallingEdge
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 for sub in ["simasm", "test", "test/generic", "test/spi", "test/i2c", "test/uart", "test/jtag"]:
@@ -129,12 +129,10 @@ class TTHostBridgeDriver:
     async def run_until_idle(self, max_cycles: int = 50000, on_cycle_cb=None) -> int:
         # match wait_ready() behavior from okpe_sim.py, but with optional callback on each cycle
         while not self.read_status()["pe_ready"]:
-            await RisingEdge(self.dut.clk)
-            await Timer(1, units="ns")  # Wait for uo_out to settle
+            await FallingEdge(self.dut.clk)
 
         for cyc in range(1,max_cycles):
-            await RisingEdge(self.dut.clk)
-            await Timer(1, units="ns")  # Wait for uo_out to settle
+            await FallingEdge(self.dut.clk)
             status = self.read_status()
             if on_cycle_cb is not None and status["pe_ready"]:
                 on_cycle_cb()

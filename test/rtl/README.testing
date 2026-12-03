@@ -1,0 +1,14 @@
+# Run all tests
+
+>make
+
+# Run a test file 
+
+>make MODULE=cocotb_generic_1
+
+# Run a specific test function in a file
+
+make MODULE=cocotb_generic_1 TESTCASE=test_generic_basic
+
+
+

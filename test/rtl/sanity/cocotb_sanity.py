@@ -16,7 +16,7 @@ async def test_bridge_ram_read_write_and_spi_loopback(dut):
     Verifies tt_host_bridge RAM loading, TX_BUF write, SPI Mode 0 full-duplex
     loopback on DATA0 (GPIO2), and RX_BUF readback against okpe_sim.py.
     """
-    clock = Clock(dut.clk, 50, units="ns")  # 20 MHz
+    clock = Clock(dut.clk, 50, unit="ns")  # 20 MHz
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -56,7 +56,7 @@ async def test_jtag_auto_exit_and_loop(dut):
     Verifies DATA_SEG in JTAG mode (DIR_MODE=11, PIN_SEL=1 auto-TMS on final tick)
     and CTRL_SEG LOOP (JMP_CNT) matching okpe_sim.py.
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)

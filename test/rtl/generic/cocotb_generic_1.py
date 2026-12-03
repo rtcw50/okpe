@@ -36,7 +36,7 @@ start_frame:
     SEND_13_PULSES
     DONE
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -105,7 +105,7 @@ start_frame:
     SEND_13_PULSES
     DONE
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -165,7 +165,7 @@ start_frame:
     DONE NOTIFY 
     """
 
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -218,7 +218,7 @@ start_frame:
     DONE NOTIFY 
     """
 
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -255,7 +255,6 @@ start_frame:
 @cocotb.test()
 async def test_clock_3(dut):
     prog = """
-
 DEFINE BOOT_CONFIG
     CFG_CLK      INT=173 FRAC=156
     CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
@@ -271,7 +270,7 @@ start_frame:
     CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=100
     DONE NOTIFY 
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -288,7 +287,8 @@ start_frame:
     await host.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
 
     await host.trigger_go(reconfig=True)
-    cycles = await host.run_until_idle(max_cycles=1_000_000, on_cycle_cb=lambda: periph.sample([0]))  # Sample SCLK and CS_N pins into pinbuf
+    max_cycles = 1_000_000
+    cycles = await host.run_until_idle(max_cycles=max_cycles)
 
     # 3. Automated Assertions
     # 20Mhz system clock, desired 115200 baud rate
@@ -326,7 +326,7 @@ start_frame:
     CONST_SEG CLK=1 CS=0 OE=1 VAL=1 TICKS=128
     DONE NOTIFY 
     """
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -389,7 +389,7 @@ start_frame:
     DONE NOTIFY 
     """
 
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -412,8 +412,7 @@ start_frame:
 
     # Get through boot cycles
     while not host.read_status()["pe_ready"]:
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
 
     # Step through each CONST_SEG, checking the pins
     #CONST_SEG CLK=1 CS=0 OE=0 VAL=0 TICKS=1
@@ -499,7 +498,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -563,7 +562,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -624,7 +623,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -687,7 +686,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -708,13 +707,11 @@ start_frame:
     await host.trigger_go(reconfig=True)
     # Wait for the program to start and reach the target loop
     while not host.read_status()["pe_ready"]:
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
 
     abort_sent = False
     for i in range(1,500):
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
         if i == 95:
             host.send_abort_now()
             abort_sent = True
@@ -797,7 +794,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -818,8 +815,7 @@ start_frame:
     await host.trigger_go(reconfig=True)
     # Wait pin initialization to complete
     for _ in range(12):
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
 
     cycles = await host.run_until_idle(max_cycles=1_000_000, on_cycle_cb=lambda: periph.sample([2,3,4,5,6,7])) 
 
@@ -872,7 +868,7 @@ start_frame:
     """
 
     # Assemble and load
-    clock = Clock(dut.clk, 50, units="ns")
+    clock = Clock(dut.clk, 50, unit="ns")
     cocotb.start_soon(clock.start())
 
     host = TTHostBridgeDriver(dut)
@@ -892,13 +888,11 @@ start_frame:
     await host.trigger_go(reconfig=True)
 
     while not host.read_status()["pe_ready"]:
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
 
     i = 0
     for cyc in range(1,max_cycles=1000):
-        await RisingEdge(dut.clk)
-        await Timer(1, units="ns")  # Wait for uo_out to settle
+        await FallingEdge(dut.clk)
         status = host.read_status()
         pad_drive(dut,periph,drive_data,gpio_pin,i)
         i = (i + 1) % 8
