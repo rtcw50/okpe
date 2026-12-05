@@ -56,8 +56,6 @@ class GenericSerialModel:
         """Called on every system clock tick to evaluate pin physics."""
         clk = self.bus.read_pin(self.clk)
 
-        print (f"last_clk: {self.last_clk} clk: {clk}")
-        print (f"Periph mode: {self.mode}")
         
 
         # data_out data has to be set up before the falling edge of clk
@@ -67,7 +65,6 @@ class GenericSerialModel:
                 # Set up shift out data
                 bit_out = self._shift_out()
                 self.bus.write_pin(self.data_out, bit_out)
-                print(f"Serial peripheral writing {bit_out} at cycle {self.bus.pe.cycle}")
 
 
         # Rising edge of SCK -> Sample input bit
@@ -76,7 +73,6 @@ class GenericSerialModel:
                 bit_in = self.bus.read_pin(self.data_in)
                 # shift into rx_sr
                 self._shift_in(bit_in)
-                print(f"Serial peripheral reading {bit_in} at cycle {self.bus.pe.cycle}")
                 self.local_byte = (self.local_byte << 1) | (bit_in & 1) 
                 if self.n_rx_bits % 8 == 0:
                     self.byte_cnt = self.byte_cnt + 1
@@ -87,7 +83,6 @@ class GenericSerialModel:
             if self.mode in (2,3):
                 bit_out = self._shift_out()
                 self.bus.write_pin(self.data_out, bit_out)
-                print(f"Serial peripheral writing {bit_out} at cycle {self.bus.pe.cycle}")
 
 
         self.last_clk = clk

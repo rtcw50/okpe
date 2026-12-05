@@ -7,6 +7,7 @@ from okpe_sim import OKPE2Simulator
 from okpe_asm import OKPE2Assembler
 from test_framework import CocotbBus
 from generic_peripheral_model import GenericPeripheralModel
+from generic_serial_model import GenericSerialModel
 
 # Test for generic pulses and levels on SCLK and CS 
 # Note NOTIFY on final loop which cause pe_done on final sclk falling edge
@@ -1183,6 +1184,281 @@ start_frame:
     result = await host.host_read_rx_bytes(1,0)
     dut._log.info(f"RX FIFO data: {result}")
     assert result == [seed_value], "Error: RX FIFO data does not match expected value!"
+    
+    dut._log.info(f"\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+
+def swap_nibbles(value: int) -> int:
+    """Swap the nibbles of an 8-bit integer."""
+    return ((value & 0x0F) << 4) | ((value & 0xF0) >> 4)
+
+@cocotb.test()
+@cocotb.parametrize(
+    (
+        ("sclk", "pin_sel", "dir", "seed_value"),
+        [
+            (1,0,"MSB",0x55),
+            (1,1,"MSB",0xAA),
+            (0,0,"MSB",0xEF),
+            (0,1,"MSB",0xBE),
+            (1,0,"LSB",0x12),
+            (1,1,"LSB",0x34),
+            (0,0,"LSB",0x82),
+            (0,1,"LSB",0x96)
+        ],
+    )
+)
+async def test_DATA_SEG_1_4(dut, sclk: int, pin_sel: int, dir: int, seed_value: int):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=IN P1=OUT P2=OUT P3=IN P4=IN P5=IN P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO1 CS=GPIO2 DATA0=GPIO5 CPOL=0 CPHA=0 DIR={dir}
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK={sclk} CS=0 MODE=RX LANES=4 PIN_SEL={pin_sel} TICKS=2
+    DONE NOTIFY
+    """
+    # Assemble and load
+    clock = Clock(dut.clk, 50, unit="ns")
+    cocotb.start_soon(clock.start())
+
+    host = TTHostBridgeDriver(dut)
+    await host.reset()
+
+    # Assemble and load
+    asm = OKPE2Assembler()
+    ram_image = asm.assemble(prog)
+
+    bus = CocotbBus(dut, host)
+    periph = GenericPeripheralModel(bus)
+
+    await host.load_int_list(ram_image)
+
+    # Drive 'drive_data' on the data lanes (DATA0-3). OKPE2 will sample the DATA0-3 pins and 
+    # store the value in its RX SR 
+    # We can easily test DIR=MSB/LSB by reversing the nibbles (for LANES=4) of the seed_value before 
+    # driving it on the data pins.
+    if dir == "LSB":
+        drive_data = swap_nibbles(seed_value)
+    else:
+        drive_data = seed_value  
+
+    
+    # Drive 4 bits of data on DATA0-3 pins (5,6,7,0) when CS_N is asserted 
+    # from the peripheral model. OKPE2 will sample the DATA0-3 pins and 
+    # store the value in its RX SR. We'll drive the upper nibble of the 
+    # seed_value on the first cycle, and the lower nibble on the second cycle.
+    # Note the LSB of the goes to DATA0 (GPIO5), and the MSB goes to DATA3 (GPIO0).
+    periph_drive_pins = [0,7,6,5]  # DATA3, DATA2, DATA1, DATA0
+
+    # 2. Run the Program 
+    await host.trigger_go(reconfig=True)
+
+    while not host.read_status()["pe_ready"]:
+        await FallingEdge(dut.clk)
+
+    i = 0
+    max_cycles = 1000
+    for cyc in range(1,max_cycles):
+        await FallingEdge(dut.clk)
+        status = host.read_status()
+
+        if dut.dut.u_core.cs_n_out.value == 0:
+            for pin in periph_drive_pins:
+                driven_bit_index = 7 - (i * 4 + periph_drive_pins.index(pin))
+                periph.drive({pin:get_bit(drive_data, driven_bit_index)})
+            i = (i + 1) % 2
+
+        if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
+            break
+        
+        # Run another system cycle to drive GPIO at SCLK rate
+        await FallingEdge(dut.clk)
+
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    result = await host.host_read_rx_bytes(1,0)
+    dut._log.info(f"RX FIFO data: {result}")
+    assert result == [seed_value], "Error: RX FIFO data does not match expected value!"
+    
+    dut._log.info(f"\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG RX Sub-byte flush test
+# Permute over MSB,LSB and tick count 1..7
+@cocotb.test()
+@cocotb.parametrize(
+    (
+        ("dir", "ticks", "expected_rx"),
+        [
+            ("MSB",1,0x1), 
+            ("MSB",2,0x3), 
+            ("MSB",3,0x6), 
+            ("MSB",4,0xD), 
+            ("MSB",5,0x1B), 
+            ("MSB",6,0x37), 
+            ("MSB",7,0x6F), 
+            ("LSB",1,0x00),
+            ("LSB",2,0x80),
+            ("LSB",3,0xC0),
+            ("LSB",4,0xE0),
+            ("LSB",5,0xF0), 
+            ("LSB",6,0x78),
+            ("LSB",7,0xBC) 
+        ],
+    )
+)
+async def test_DATA_SEG_2_1(dut, dir: str, ticks: int, expected_rx: int):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=IN P3=IN P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR={dir}
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS={ticks}
+    DONE NOTIFY
+    """
+    # Assemble and load
+    clock = Clock(dut.clk, 50, unit="ns")
+    cocotb.start_soon(clock.start())
+
+    host = TTHostBridgeDriver(dut)
+    await host.reset()
+
+    # Assemble and load
+    asm = OKPE2Assembler()
+    ram_image = asm.assemble(prog)
+    await host.load_int_list(ram_image)
+
+    bus = CocotbBus(dut, host)
+
+    # Peripheral model configuration
+    #
+    p_mode = 2 # Periph TX mode is sending data
+    p_clk_pin = 0 # GPIO0 is SCLK
+    p_rx_pin = 3 # GPIO3 is peripheral RX pin 
+    p_tx_pin = 2 # GPIO2 is peripheral TX pin 
+    periph = GenericSerialModel(bus,8,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph.write_tx_sr(0xDE)  # Peripheral will drive 0xDE on its TX pin
+
+    if dir == "MSB":
+        periph.set_MSB_first(True)
+    else:
+        periph.set_MSB_first(False)
+
+
+    # 2. Run the Program 
+    await host.trigger_go(reconfig=True)
+
+    while not host.read_status()["pe_ready"]:
+        await FallingEdge(dut.clk)
+
+    i = 0
+    max_cycles = 1000
+    for cyc in range(1,max_cycles):
+        await FallingEdge(dut.clk)
+        status = host.read_status()
+
+        periph.sample()
+
+
+        if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
+            break
+        
+        # Run another system cycle to drive GPIO at SCLK rate
+        # await FallingEdge(dut.clk)
+
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+    result = await host.host_read_rx_bytes(1,0)
+    dut._log.info(f"RX FIFO data: {result[0]:#04x}, expected: {expected_rx:#04x}")
+    assert result == [expected_rx], "Error: RX FIFO data does not match expected value!"
+    
+    dut._log.info(f"\n[TEST PASSED] OKPE Master successfully completed")
+    asm.reset()  # Reset the assembler state for the next test
+
+# DATA_SEG Multi-byte seamless shift 
+# Verify TX_HOLD reload TX_SR from TX FIFO 
+@cocotb.test()
+async def test_DATA_SEG_2_2(dut):
+    prog = f"""
+DEFINE BOOT_CONFIG
+    CFG_CLK      INT=2 FRAC=0
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT P6=IN P7=IN
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+BOOT_CONFIG
+
+start_frame:
+    DATA CLK=1 CS=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=32
+    DONE NOTIFY
+    """
+    # Assemble and load
+    clock = Clock(dut.clk, 50, unit="ns")
+    cocotb.start_soon(clock.start())
+
+    host = TTHostBridgeDriver(dut)
+    await host.reset()
+
+    # Assemble and load
+    asm = OKPE2Assembler()
+    ram_image = asm.assemble(prog)
+    await host.load_int_list(ram_image)
+
+    bus = CocotbBus(dut, host)
+
+    # Peripheral model configuration
+    #
+    p_mode = 1 # Periph RX mode, periph is receiving data
+    p_clk_pin = 0 # GPIO0 is SCLK
+    p_rx_pin = 2 # GPIO2 is peripheral RX pin 
+    p_tx_pin = 3 # GPIO3 is peripheral TX pin 
+    periph = GenericSerialModel(bus,32,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+
+    # Data to send
+    await host.host_write_tx_bytes([0xDE,0xAD,0xBE,0xEF])  # Preload TX FIFO
+
+
+    # 2. Run the Program 
+    await host.trigger_go(reconfig=True)
+
+    while not host.read_status()["pe_ready"]:
+        await FallingEdge(dut.clk)
+
+    i = 0
+    max_cycles = 1000
+    for cyc in range(1,max_cycles):
+        await FallingEdge(dut.clk)
+        status = host.read_status()
+
+        periph.sample()
+
+        if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
+            break
+
+    # 4. Host Verification: Assert completion and inspect RX FIFO
+
+    p_bytes = periph.read_rx_sr()
+    print (f"Serial peripheral received: {p_bytes:#04x}")
+    dut._log.info(f"Serial peripheral received: {p_bytes:#04x}")
+
+    assert p_bytes == 0xDEADBEEF, "Error: Serial peripheral data does not match expected value!"
     
     dut._log.info(f"\n[TEST PASSED] OKPE Master successfully completed")
     asm.reset()  # Reset the assembler state for the next test
