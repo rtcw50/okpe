@@ -11,9 +11,9 @@ VERILOG_SOURCES += $(PWD)/tb.sv
 
 TOPLEVEL = tb
 # Add all protocol test subdirectories to PYTHONPATH
-export PYTHONPATH := $(PWD):$(PWD)/sanity:$(PWD)/generic
-#MODULE = cocotb_okpe
-MODULE = cocotb_sanity,cocotb_generic_1
+export PYTHONPATH := $(PWD):$(PWD)/sanity:$(PWD)/generic:$(PWD)/spi:$(PYTHONPATH)
+
+MODULE = cocotb_sanity,cocotb_generic_1,cocotb_spi_1
 
 EXTRA_ARGS += --trace --trace-structs -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-UNOPTFLAT
 COMPILE_ARGS += -CFLAGS "-std=c++17"
