@@ -169,11 +169,11 @@ class I2CModel:
 
         # At START_CONDITION, read the address and R/W bit
         if self.state == self.STATE_START:
-            print (f"STATE_START at {self.bus.pe.cycle}")
+            #print (f"STATE_START")
             self.state = self.STATE_READING_ADDRESS
             return
         elif self.state == self.STATE_READING_DATA:
-            print (f"STATE_READING_DATA at {self.bus.pe.cycle}")
+            #print (f"STATE_READING_DATA")
             if self._leading_edge(clk):
                 # Release SDA on falling edge of SCL after ACK so Master can drive data!
                 self.bus.release_pin(self.sda)          
@@ -187,14 +187,14 @@ class I2CModel:
                         # Ack receipt of 16-bit word
                         if len(self.rx_bytes) == 2:
                             self.regfile.r[self.regfile.rp] = self.rx_bytes[0] << 8 | self.rx_bytes[1]
-                            print (f"Reg3: {self.regfile.r[self.regfile.rp]:#04x}")
+                            #print (f"Reg3: {self.regfile.r[self.regfile.rp]:#04x}")
                             self.have_regnum = False
                             self.rx_bytes.clear()
                             self.state = self.STATE_WRITING_ACK
                     else:
                         # read in reg number to address
                         self.regfile.rp = self.rx_bytes[0]
-                        print (f"Read {self.rx_bytes[0]:#04x}")
+                        #print (f"Read {self.rx_bytes[0]:#04x}")
                         self.rx_bytes.clear()
                         self.have_regnum = True
                         # Value to be written out if W mode
@@ -204,13 +204,13 @@ class I2CModel:
                         self.state = self.STATE_WRITING_ACK
                     
         elif self.state == self.STATE_READING_ADDRESS:
-            print (f"STATE_READING_ADDRESS at {self.bus.pe.cycle}")
+            #print (f"STATE_READING_ADDRESS")
             shift_pins = [self.sda]
             self._shift_in(clk, shift_pins)  #  
             if len(self.rx_bytes) > 0:
                 self.device_is_reading = not self._get_controller_RW_bit(self.rx_bytes[0])
-                print (f"self.rx_bytes[0]: {self.rx_bytes[0]:#04x}")
-                print (f"self.device_is_reading: {self.device_is_reading}")
+                #print (f"self.rx_bytes[0]: {self.rx_bytes[0]:#04x}")
+                #print (f"self.device_is_reading: {self.device_is_reading}")
                 # Check device address
                 if ((self.rx_bytes[0]>>1) & 0x7F) == self.device_addr:
                     self.device_selected = True
@@ -219,7 +219,7 @@ class I2CModel:
                 self.state = self.STATE_WRITING_ACK
 
         elif self.state == self.STATE_WRITING_ACK:
-            print(f"STATE_WRITING_ACK at {self.bus.pe.cycle}")
+            #print(f"STATE_WRITING_ACK")
             if self._leading_edge(clk):
                 # Leading edge (SCL 1 -> 0): Slave pulls SDA low (0) for ACK
                 self.bus.write_pin(self.sda, 0)
@@ -234,7 +234,7 @@ class I2CModel:
                     self.write_tx_sr(self.regfile.r[self.regfile.rp])
 
         elif self.state == self.STATE_WRITING_DATA:
-            print (f"STATE_WRITING_DATA at {self.bus.pe.cycle}")
+            #print (f"STATE_WRITING_DATA")
             self._shift_out(clk, [self.sda])
 
             # We've written 16 bits out, send the ACK
@@ -243,7 +243,7 @@ class I2CModel:
                 self.tx_bytes.clear()
 
         elif self.state == self.STATE_STOP:
-            print (f"STATE_STOP at {self.bus.pe.cycle}")
+            #print (f"STATE_STOP")
             return
 
 
@@ -256,10 +256,10 @@ class I2CModel:
         if scl == 1 and self.last_scl == 1 and self.last_sda != sda:
             if sda == 0:
                 self.state = self.STATE_START 
-                print (f"START STATE captured:  at {self.bus.pe.cycle}")
+                #print (f"START STATE captured")
             else:
                 self.state = self.STATE_STOP
-                print (f"STOP STATE captured:  at {self.bus.pe.cycle}")
+                #print (f"STOP STATE captured")
 
         if self._leading_edge(scl):
                 self._advance(scl)
