@@ -5,7 +5,7 @@ from typing import List, Union
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, Trigger
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 for sub in ["simasm", "test", "test/generic", "test/spi", "test/i2c", "test/uart", "test/jtag"]:
@@ -95,6 +95,19 @@ class TTHostBridgeDriver:
         self.dut.ui_in.value = (0b00 << 6) | (self.stb_state << 5)
         await ClockCycles(self.dut.clk, 3)
         return result
+
+    def backdoor_write_tx_bytes(self, data: Union[bytes, bytearray, List[int]], offset: int = 0):
+        """Zero-cycle backdoor TX_BUF refill (matches okpe_sim.py at high baud rates)."""
+        for i, b in enumerate(data):
+            addr = 0x40 + ((offset + i) & 0x1F)
+            self.dut.dut.u_core.ram[addr].value = b & 0xFF
+
+    def backdoor_read_rx_bytes(self, length: int, offset: int = 0) -> List[int]:
+        """Zero-cycle backdoor RX_BUF flush (matches okpe_sim.py at high baud rates)."""
+        return [
+            int(self.dut.dut.u_core.ram[0x60 + ((offset + i) & 0x1F)].value) & 0xFF
+            for i in range(length)
+        ]
 
     async def trigger_go(self, reconfig: bool = False):
         cmd = 0b0110 if reconfig else 0b0100

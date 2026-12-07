@@ -71,10 +71,6 @@ class GenericSerialMultiLaneModel:
         """Called on every system clock tick to evaluate pin physics."""
         clk = self.bus.read_pin(self.clk)
 
-        print (f"last_clk: {self.last_clk} clk: {clk}")
-        print (f"Periph mode: {self.mode}")
-        
-
         # data_out data has to be set up before the falling edge of clk
         # Initially clk is low and previous clk is low
         if self.last_clk == 0 and clk == 0:
@@ -85,7 +81,6 @@ class GenericSerialMultiLaneModel:
                 # so bits_out[0,1,2,3] -> DATA3,DATA2,DATA1,DATA0 for 4 lanes
                 for i in range(len(bits_out)):
                     self.bus.write_pin(self.data_out[i], bits_out[-1 - i])
-                print(f"Serial peripheral writing {bits_out} at cycle {self.bus.pe.cycle}")
 
 
         # Rising edge of SCK -> Sample input bit
@@ -98,10 +93,8 @@ class GenericSerialMultiLaneModel:
                     self.local_byte = (self.local_byte<<1) | (bits_in[i] & 1)
                 # shift into rx_sr
                 self._shift_in(bits_in)
-                print(f"Serial peripheral reading {bits_in} at cycle {self.bus.pe.cycle}")
                 if self.n_rx_bits % 8 == 0:
                     self.byte_cnt = self.byte_cnt + 1
-                    print(f"***    local byte recd: {self.local_byte}:{self.byte_cnt}")
                     self.local_byte = 0
 
             # Set up  shift out data for next falling edge
@@ -111,7 +104,6 @@ class GenericSerialMultiLaneModel:
                 # so bits_out[0,1,2,3] -> DATA3,DATA2,DATA1,DATA0 for 4 lanes
                 for i in range(len(bits_out)):
                     self.bus.write_pin(self.data_out[i], bits_out[-1 - i])
-                print(f"Serial peripheral writing {bits_out} at cycle {self.bus.pe.cycle}")
 
 
         self.last_clk = clk
