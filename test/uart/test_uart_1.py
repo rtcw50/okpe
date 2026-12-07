@@ -91,7 +91,7 @@ start_frame:
 
     while pe.state != pe.STATE_IDLE and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
-        uart.sample()
+        uart.sample(pe.cycle)
         if pe.pe_done == 1:
             done = True
 

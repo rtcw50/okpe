@@ -36,6 +36,7 @@ class UartModel:
 
         # Exact floating-point cycles per bit (e.g. 20,000,000 / 115,200 = 173.6111)
         self.cycles_per_bit = self.sys_clk_hz / float(self.uart_baud)
+        self.now = 0  # system cycle count
 
         # RX State Machine
         self.rx_state = "IDLE"
@@ -58,16 +59,17 @@ class UartModel:
 
     def queue_tx_byte(self, byte_val: int, delay_bits: int = 0):
         """Queues a byte to be transmitted by the UART model."""
-        now = self.bus.pe.cycle
+        now = self.now
         start_cyc = now + (delay_bits * self.cycles_per_bit)
         self.tx_queue.append((byte_val & 0xFF, start_cyc))
 
     def read_rx_bytes(self) -> list[int]:
         return list(self.rx_bytes)
 
-    def sample(self):
+    def sample(self, cyc: int):
         """Called once per system clock cycle to step independent RX and TX timers."""
-        now = self.bus.pe.cycle
+        self.now = cyc
+        now = self.now
         rx_lvl = self.bus.read_pin(self.rx_pin)
 
         # ---------------------------------------------------------------------
