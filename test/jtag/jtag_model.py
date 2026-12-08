@@ -52,7 +52,6 @@ class JTAGModel:
         tck = self.bus.read_pin(self.tck)
         tms = self.bus.read_pin(self.tms)
 
-        print (f"last_tck: {self.last_tck:#b} tck: {tck:#b}")
         
 
         # TDO data has to be set up before the falling edge of TCK
@@ -61,7 +60,6 @@ class JTAGModel:
             # Set up JTAG shift out data
             bit_out = self.shift_out()
             self.bus.write_pin(self.tdo, bit_out)
-            print(f"jtag writing {bit_out} at cycle {self.bus.pe.cycle}")
 
 
         # Rising edge of SCK -> Sample TDI bit
@@ -69,12 +67,10 @@ class JTAGModel:
             bit_in = self.bus.read_pin(self.tdi)
             # shift into rx_sr
             self.shift_in(bit_in)
-            print(f"jtag reading {bit_in} at cycle {self.bus.pe.cycle}")
 
             # Set up JTAG shift out data for next falling edge
             bit_out = self.shift_out()
             self.bus.write_pin(self.tdo, bit_out)
-            print(f"jtag writing {bit_out} at cycle {self.bus.pe.cycle}")
 
 
         self.last_tck = tck
