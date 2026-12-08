@@ -1,5 +1,4 @@
 
-```markdown
 # OKPE2 Assembler Reference Manual (`okpe_asm.py`)
 
 ## 1. Overview
@@ -18,6 +17,25 @@ python3 okpe_asm.py program.okpe -o program.hex
 # Assemble to a pure hex file (no // comments)
 python3 okpe_asm.py program.okpe -o program.hex --no-comments
 ```
+
+### API Usage
+The assembler may be called from a python program.
+```
+from okpe_asm import OKPE2Assembler
+
+run(clk,cs,oe,val,ticks):
+    prog = f"""
+    CONST_SEG CLK={clk} CS={cs} OE={oe} VAL={val} TICKS={ticks}
+    """
+    asm = OKPE2Assembler(show=True) ; show statements as they are assembled
+    ram_image = asm.assemble(prog)
+```
+
+**Note** OKPE2Assembler may be instantiated with show=True to print
+statements to stdout as they are assembled. Sometimes useful for 
+debugging. Default is show=False.
+
+
 
 ---
 

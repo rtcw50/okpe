@@ -43,7 +43,7 @@ class OKPE2Assembler:
         "DONE", "GOTO", "JMP_AL", "LOOP", "JMP_CNT", "GPIO_WR",
     }
 
-    def __init__(self):
+    def __init__(self, show=False):
         # macro_name -> List [List of (line_num, statement, original_line , expansion count]
 #        self.macros: Dict[str, Tuple[List[Tuple[int, str, str]], int ]]  = {}
         self.macros: Dict[str, MacroInfo] = {}
@@ -53,6 +53,7 @@ class OKPE2Assembler:
         self.cfg_pins_val: Optional[int] = None  # Store the CFG_PINS value for reference
         self.pinmux_cs: Optional[int] = None  # Store the CFG_PINMUX CS pin for reference
         self.pinmux_sclk: Optional[int] = None  # Store the CFG_PINMUX SCLK pin for reference
+        self.show = show # Show assembled code immediately
 
     # -------------------------------------------------------------------------
     # Helpers
@@ -187,7 +188,8 @@ class OKPE2Assembler:
             if label_name in self.labels:
                 raise AsmError(line_num, f"Duplicate label '{label_name}'", raw_line)
             self.labels[label_name] = pc
-            print (f"{label_name}")
+            if self.show:
+                print (f"{label_name}") 
             line = line[len(label_tok):].strip()
         return line
 
@@ -258,7 +260,8 @@ class OKPE2Assembler:
                 if pc >= self.MAX_WORDS:
                     raise AsmError(exp_line_num, f"Program exceeds {self.MAX_WORDS} words (0x00..0x1F)", exp_orig)
                 self.statements.append((exp_line_num, exp_stmt, exp_orig))
-                print (f"{exp_line_num:#4d}:{pc:#04x} {exp_stmt}")
+                if self.show:
+                    print (f"{exp_line_num:#4d}:{pc:#04x} {exp_stmt}")
                 pc += 1
 
         if in_macro is not None:
