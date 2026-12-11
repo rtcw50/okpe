@@ -40,7 +40,7 @@ module tb (
 
     assign resolved_gpio = uio_in;
 
-    tt_um_okpe dut (
+    tt_um_rtcw50_okpe dut (
         .ui_in   (ui_in),
         .uo_out  (uo_out),
         .uio_in  (uio_in),

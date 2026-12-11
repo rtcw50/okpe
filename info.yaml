@@ -1,9 +1,9 @@
 # Tiny Tapeout project information (IHP SG13CMOS5L shuttle)
 project:
-  title:        "OKPE2 Programmable Serial Protocol Engine"
-  author:       "OKPE2 Team"
+  title:        "OKPE Programmable Serial Protocol Engine"
+  author:       "John Russo"
   discord:      ""
-  description:  "Patent-clean waveform segment descriptor & autonomous SerDes engine supporting SPI, QSPI, I2C, UART, and JTAG."
+  description:  "Patent-clean waveform segment descriptor & autonomous SerDes engine supporting SPI, QSPI, I2C, UART, JTAG and other serial protocols"
   language:     "SystemVerilog"
   clock_hz:     20000000       # 20 MHz default system clock (supports up to 50+ MHz)
 
@@ -11,7 +11,7 @@ project:
   tiles: "8x4"
 
   # Top module name must start with "tt_um_"
-  top_module:  "tt_um_okpe"
+  top_module:  "tt_um_rtcw50_okpe"
 
   # List your Verilog / SystemVerilog source files here (relative to ./src)
   source_files:

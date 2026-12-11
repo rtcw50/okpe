@@ -2,7 +2,7 @@ SIM ?= verilator
 TOPLEVEL_LANG ?= verilog
 
 PWD := $(shell pwd)
-SRC_DIR := $(PWD)/../../src
+SRC_DIR := $(PWD)/../src
 
 VERILOG_SOURCES += $(SRC_DIR)/okpe_core.sv
 VERILOG_SOURCES += $(SRC_DIR)/tt_host_bridge.sv

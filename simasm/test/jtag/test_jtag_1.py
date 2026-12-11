@@ -3,8 +3,8 @@ import sys
 import pytest
 import inspect
 
-sys.path.append("..")
-sys.path.append("../../simasm")
+sys.path.append("../..")
+sys.path.append("../../../test")
 
 from okpe_asm import OKPE2Assembler
 from okpe_sim import OKPE2Simulator

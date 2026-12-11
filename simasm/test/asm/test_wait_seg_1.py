@@ -2,8 +2,7 @@ import os
 import sys
 import pytest
 
-sys.path.append("..")
-sys.path.append("../../simasm")
+sys.path.append("../..")
 
 from okpe_asm import OKPE2Assembler
 from okpe_dasm import OKPEDisassembler

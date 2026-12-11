@@ -4,8 +4,10 @@ import pytest
 import inspect
 import random
 
-sys.path.append("..")
-sys.path.append("../../simasm")
+# sim and asm
+sys.path.append("../..")
+# test_framework
+sys.path.append("../../../test")
 
 from okpe_asm import OKPE2Assembler
 from okpe_sim import OKPE2Simulator

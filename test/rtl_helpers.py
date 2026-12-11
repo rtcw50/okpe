@@ -7,8 +7,9 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Trigger
 
-ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-for sub in ["simasm", "test", "test/generic", "test/spi", "test/i2c", "test/uart", "test/jtag"]:
+# Add paths to the peripheral models
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__),  ".."))
+for sub in ["simasm", "simasm/test", "simasm/test/generic", "simasm/test/spi", "simasm/test/i2c", "simasm/test/uart", "simasm/test/jtag"]:
     p = os.path.join(ROOT_DIR, sub)
     if p not in sys.path:
         sys.path.insert(0, p)

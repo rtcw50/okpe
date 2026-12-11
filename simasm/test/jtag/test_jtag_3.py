@@ -2,14 +2,16 @@ import os
 import sys
 import pytest
 import inspect
+import random
 
-sys.path.append("..")
-sys.path.append("../../simasm")
+sys.path.append("../..")
+sys.path.append("../../../test")
 
 from okpe_asm import OKPE2Assembler
 from okpe_sim import OKPE2Simulator
 from test_framework import PythonSimBus, PinBus
 from jtag_full_model import JTAGFullModel
+
 
 def asm_and_load(prog: str):
     asm = OKPE2Assembler()
@@ -18,7 +20,7 @@ def asm_and_load(prog: str):
     pe.load_int_list(ram_image)
     return pe,asm
 
-def test_jtag_2(request):
+def test_jtag_3(request):
     prog = f"""
 DEFINE BOOT_CONFIG
     CFG_CLK      INT=2 FRAC=0
@@ -52,6 +54,21 @@ DEFINE JTAG_EXIT1_TO_IDLE
     CONST CS=0 CLK=1 OE=1 VAL=0 TICKS=1   ; TMS=0 -> Run-Test/Idle
 ENDDEF
 
+; 5. From Exit1-IR or Exit1-DR -> Shift-IR,DR (TMS sequence: 0, 1, 0)
+;    (Remember: MODE=JTAG with PIN_SEL=1 already put the TAP into Exit1 on the final bit!)
+DEFINE JTAG_EXIT1_TO_SHIFT_R
+    CONST CS=0 CLK=1 OE=1 VAL=0 TICKS=1   ; TMS=0 -> Pause-R 
+    CONST CS=0 CLK=1 OE=1 VAL=4 TICKS=1   ; TMS=1 -> Exit2-R 
+    CONST CS=0 CLK=1 OE=1 VAL=0 TICKS=1   ; TMS=0 -> Shift-R 
+ENDDEF
+
+; SAMPLE_PRELOAD INST is 0xE (0b1110), send 1110 to tdi (GPIO2) LSB first
+DEFINE JTAG_LOAD_IR_SAMPLE_PRELOAD
+    CONST CS=0 CLK=1 OE=1 VAL=0 TICKS=1  ; Bit 0, TDI=0, TMS=0 
+    CONST CS=0 CLK=1 OE=1 VAL=1 TICKS=2  ; Bits 1,2: TDI=1, TMS=0 (2 ticks) 
+    CONST CS=0 CLK=1 OE=1 VAL=5 TICKS=1  ; Bit 3: TDI=1, TMS=1 shifts to Exit1-IR
+ENDDEF
+
 DEFINE RESET_RX_PTR
     GOTO @NEXT_SEG RST_RX  ; A GOTO or JMP_AL segment is a zero-cycle segment due to prefetching
 @NEXT_SEG:
@@ -64,13 +81,26 @@ start_frame:
 
     ; Load 4-bit IR (auto-exits to Exit1-IR on the 4th bit!)
     JTAG_IDLE_TO_SHIFT_IR
-    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=4
+    JTAG_LOAD_IR_SAMPLE_PRELOAD
     RESET_RX_PTR
     JTAG_EXIT1_TO_IDLE
 
-    ; Shift 32-bit DR (auto-exits to Exit1-DR on the 32nd bit!)
+    ; Shift 256-bit DR (auto-exits to Exit1-DR on the 32nd bit!)
     JTAG_IDLE_TO_SHIFT_DR
-    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=32
+    ; First 128 bits (no TMS toggle: PIN_SEL=0)
+    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=0 TICKS=128
+    ; Next 128 bits for 256 total
+    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=128
+    ; Loop back to ShiftDR to prepare for shift out
+    JTAG_EXIT1_TO_SHIFT_R
+    
+
+    ; Now shift out the BSR
+    ; First 128 bits (no TMS toggle: PIN_SEL=0)
+    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=0 TICKS=128
+    ; Next 128 bits for 256 total
+    DATA CS=0 CLK=1 MODE=JTAG LANES=1 PIN_SEL=1 TICKS=128
+
     JTAG_EXIT1_TO_IDLE
 
     DONE RST_TX RST_RX NOTIFY
@@ -89,10 +119,15 @@ start_frame:
     jtag = JTAGFullModel(bus,tck,tdi,tdo,tms)
 
 
-    # 0xD: IDCODE JTAG instruction  
-    # IDCODE is captureed and shifted out.
+    # 0xE: SAMPLE_PRELOAD JTAG instruction  
+    # 248 random bits shifted in and then shifted out
     # Shifted in data is not used.
-    pe.host_write_tx_bytes([0xD,0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
+    random.seed(81)
+    # 31 bytes of data since the 0xE instruction is in the tx FIFO
+    # FIFO is 32 bytes max and we're not ping-ponging the buffer
+    shift_data = list(random.randbytes(32))
+
+    pe.host_write_tx_bytes(shift_data)  # Preload TX FIFO 
 
     # VCD filename 
     fname = request.node.name +  ".vcd"
@@ -102,7 +137,7 @@ start_frame:
     tms_history = []
     pe.trigger_go(reconfig=True)
     start_cyc = pe.cycle
-    max_cycles = 500
+    max_cycles = 2000 
 
     # Get past boot cycles
     while not pe.pe_ready:
@@ -123,11 +158,11 @@ start_frame:
 
     # 3. Automated Assertions
     
-    okpe_bytes = pe.host_read_rx_bytes(4)
-    for i in okpe_bytes:
-        print (f"{i:#04x}")
+    okpe_bytes = pe.host_read_rx_bytes(32)
+    print (f"Received: {[hex(b) for b in okpe_bytes]}")
+    print (f"Expected: {[hex(b) for b in shift_data]}")
     # Check pre-determined IDCODE (hardcoded in JTAGFullModel: 0xABCD1234)
-    data_valid = pe.host_read_rx_bytes(4) == [0x34,0x12,0xCD,0xAB]
+    data_valid = pe.host_read_rx_bytes(32) == shift_data 
     assert True  ==  data_valid, "Error: OKPE failed to receive valid stream from JTAG!"
 
 

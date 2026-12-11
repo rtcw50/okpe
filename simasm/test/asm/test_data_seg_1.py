@@ -2,19 +2,19 @@ import os
 import sys
 import pytest
 
-sys.path.append("..")
-sys.path.append("../../simasm")
+sys.path.append("../..")
 
 from okpe_asm import OKPE2Assembler
 from okpe_dasm import OKPEDisassembler
 
 @pytest.mark.parametrize( "clk", [1,0,"ON","OFF"] )
 @pytest.mark.parametrize( "cs",  [1,0] )
-@pytest.mark.parametrize( "oe",  [1,0,"ON","OFF"] )
-@pytest.mark.parametrize( "val",  list(range(0, 16)) )
+@pytest.mark.parametrize( "mode",  ["RX","TX","TXRX","JTAG"] )
+@pytest.mark.parametrize( "lanes",  [1,2,4] )
+@pytest.mark.parametrize( "pin_sel",  [0,1] )
 # Just the legal edge cases for brevity
 @pytest.mark.parametrize( "ticks",  [1, 128] )
-def test_const_seg_1(clk, cs, oe, val, ticks):
+def test_data_seg_1(clk, cs, mode, lanes, pin_sel, ticks):
     prog = f"""
 DEFINE SPI_BOOT_CONFIG
     CFG_CLK      INT=2 FRAC=0
@@ -27,7 +27,7 @@ ENDDEF
 SPI_BOOT_CONFIG
 
 start_frame:
-    CONST_SEG CLK={clk} CS={cs} OE={oe} VAL={val} TICKS={ticks}
+    DATA_SEG  CLK={clk} CS={cs} MODE={mode} LANES={lanes} PIN_SEL={pin_sel} TICKS={ticks}
     DONE
     """
 
@@ -45,16 +45,14 @@ start_frame:
 
 
 @pytest.mark.parametrize(
-    ("val", "ticks"),
+    ( "ticks"),
     [
-        (16,1),
-        (0,0),
-        (0,129)
+        (0),
+        (129)
     ],
-    ids = ["VAL16","TICKS0","TICKS129"]
+    ids = ["TICKS0","TICKS129"]
 )
-#def test_const_seg_2(val, ticks):
-def test_const_seg_2(val, ticks):
+def test_data_seg_2(ticks):
     prog = f"""
 DEFINE SPI_BOOT_CONFIG
     CFG_CLK      INT=2 FRAC=0
@@ -67,7 +65,7 @@ ENDDEF
 SPI_BOOT_CONFIG
 
 start_frame:
-    CONST_SEG CLK=0 CS=1 OE=1 VAL={val} TICKS={ticks}
+    DATA_SEG  CLK=1 CS=0 MODE=RX LANES=1 PIN_SEL=0 TICKS={ticks}
     DONE
     """
 

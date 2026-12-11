@@ -1,6 +1,6 @@
 `default_nettype none
 
-module tt_um_okpe (
+module tt_um_rtcw50_okpe (
     input  wire [7:0] ui_in,    // Dedicated inputs (from RP2040 Host)
     output wire [7:0] uo_out,   // Dedicated outputs (to RP2040 Host)
     input  wire [7:0] uio_in,   // IOs: Input path (OKPE GPIO0..7 In)
