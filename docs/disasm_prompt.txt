@@ -1,0 +1,57 @@
+Create a standalone disassembler for OKPE.
+
+The disassembler should output the source text of an OKPE kernel containing
+16-bit words representing configuration words and segments.
+
+Assume the following for the configuration preamble words:
+Address 0 is a CFG_CLK, address 1 is CFG_PINS, address 2 is CFG_PINMUX,
+and address 3 is unused. 
+
+For all configuration words and segment words the disassembler should output 
+legal OKPE syntax.
+
+Beginning at address 4, the disassembler will decode the segment word
+and output the legal OKPE syntax for the word. The disassembler will only
+disassemble 32 words of segment memory. Additional words beyond 32 words
+are ignored and the disassembler will exit.
+
+The disassembler program will be a standalone python program. When the 
+disassembler is invoked on the command line, the input shall be a a text
+file containing a list of 16-bit integer values representing the OKPE 
+program. The integers can be in hexadecimal or decimal format. 
+
+The disassembler API interface (i.e. disasm = OKPEDisassembler(), disasm.disassemble()) shall accept the list of OKPE words in one form. In another form, the disassemblerwill accept a list of OKPE words and a start address, word_limit .
+
+An optional -print-addr flag will print the segment address in hexadecimal 
+format prepending to the OKPE segment or configuration word. 
+
+Regardless of invocation type, the output is text to stdout in OKPE syntax if the
+disassembly is successful. If disassembly fails, then the command line program
+returns a 1, otherwise it returns a 0. If the API invocation fails, the returned 
+value shall be None, otherwise it returns a list of text statements.
+
+Examples:
+
+Command line usage:
+
+okpe_dasm.py <file> [-print-addr] [<addr>,<length>] 
+
+okpe_dasm.py myfile.hex 
+    -> output OKPE program to stdout
+okpe_dasm.py myfile.hex 0x4,1 
+    -> output OKPE statement at address 0x4, 1 statement
+okpe_dasm.py myfile.hex -print-addr 0x5,4 
+    -> output OKPE statements at address 0x5,0x6,0x7,0x8. Prepend the statements
+    with the hexadecimal address of the segment or configuration word.
+
+API usage:
+
+disasm = OKPEDisassembler()
+src = disasm.disassemble(list(words))
+    -> Disassemble the words in list, assumes address 0-3 on CFG_CLK, CFG_PINS, 
+    CFG_PINMUX, Unused
+src = disasm.disassemble(list(words), address, count)
+    -> Disassemble list(words) beginning at <address> for <count> words
+
+
+
