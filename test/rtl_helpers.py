@@ -100,13 +100,13 @@ class TTHostBridgeDriver:
     def backdoor_write_tx_bytes(self, data: Union[bytes, bytearray, List[int]], offset: int = 0):
         """Zero-cycle backdoor TX_BUF refill (matches okpe_sim.py at high baud rates)."""
         for i, b in enumerate(data):
-            addr = 0x40 + ((offset + i) & 0x1F)
-            self.dut.dut.u_core.ram[addr].value = b & 0xFF
+            addr = ((offset + i) & 0x1F)
+            self.dut.dut.u_core.tx_buf[addr].value = b & 0xFF
 
     def backdoor_read_rx_bytes(self, length: int, offset: int = 0) -> List[int]:
         """Zero-cycle backdoor RX_BUF flush (matches okpe_sim.py at high baud rates)."""
         return [
-            int(self.dut.dut.u_core.ram[0x60 + ((offset + i) & 0x1F)].value) & 0xFF
+            int(self.dut.dut.u_core.rx_buf[((offset + i) & 0x1F)].value) & 0xFF
             for i in range(length)
         ]
 

@@ -29,7 +29,7 @@ module okpe_core (
 );
 
     // -------------------------------------------------------------------------
-    // FSM States & Constants
+    // FSM States
     // -------------------------------------------------------------------------
     typedef enum logic [1:0] {
         STATE_IDLE  = 2'd0,
@@ -38,15 +38,19 @@ module okpe_core (
         STATE_RUN   = 2'd3
     } state_t;
 
-    localparam logic [6:0] TX_BUF_BASE = 7'h40;
-    localparam logic [6:0] RX_BUF_BASE = 7'h60;
-
     // -------------------------------------------------------------------------
-    // Unified 128-Byte RAM (Synchronous Write, Combinational Read)
+    // Three Dedicated 1R1W Memory Entities (No async reset -> zero tiehi cells)
+    //   1. desc_ram : 32 x 16-bit (split into lo/hi bytes for 8-bit host writes)
+    //   2. tx_buf   : 32 x 8-bit  (Host Write, Engine Read)
+    //   3. rx_buf   : 32 x 8-bit  (Engine Write, Host Read)
     // -------------------------------------------------------------------------
-    logic [7:0] ram [0:127];
+    logic [7:0] desc_ram_lo [0:31];
+    logic [7:0] desc_ram_hi [0:31];
+    logic [7:0] tx_buf      [0:31];
+    logic [7:0] rx_buf      [0:31];
 
-    assign host_rdata = ram[host_addr];
+    // Host Read Port: Only needs to read RX_BUF (0x60..0x7F)
+    assign host_rdata = rx_buf[host_addr[4:0]];
 
     // -------------------------------------------------------------------------
     // Registers (Matching okpe_sim.py 1-to-1)
@@ -78,6 +82,7 @@ module okpe_core (
     logic [7:0]  rx_sr;
     logic [7:0]  tx_hold;
     logic        tx_hold_valid;
+    logic        tx_prefetch_pend; // Schedules 1-port TX_HOLD prefetch on next cycle
     logic [7:0]  rx_hold;
     logic [4:0]  tx_ptr;
     logic [4:0]  rx_ptr;
@@ -110,6 +115,8 @@ module okpe_core (
     logic [7:0] pe_pin_oe;
     logic [7:0] pe_pin_out;
     logic [7:0] sample_vec;
+    int         lane_i;
+    int         pad_p;
 
     always_comb begin
         pe_pin_oe  = 8'h00;
@@ -117,21 +124,23 @@ module okpe_core (
         gpio_oe    = 8'h00;
         gpio_out   = 8'h00;
         sample_vec = gpio_in;
+        lane_i     = 0;
+        pad_p      = 0;
 
         if (booted) begin
             // 1. Active DATA[3:0] lanes
-            for (int lane = 0; lane < 4; lane++) begin
-                if (data_oe[lane]) begin
-                    pe_pin_oe[(pin_data0 + lane[2:0]) & 3'd7]  = 1'b1;
-                    pe_pin_out[(pin_data0 + lane[2:0]) & 3'd7] = data_out[lane];
+            for (lane_i = 0; lane_i < 4; lane_i = lane_i + 1) begin
+                if (data_oe[lane_i]) begin
+                    pe_pin_oe[(pin_data0 + lane_i[2:0]) & 3'd7]  = 1'b1;
+                    pe_pin_out[(pin_data0 + lane_i[2:0]) & 3'd7] = data_out[lane_i];
                 end
             end
 
             // 2. Auxiliary GPIO_WR overrides
-            for (int p = 0; p < 8; p++) begin
-                if (aux_gpio_valid[p]) begin
-                    pe_pin_oe[p]  = aux_gpio_oe[p];
-                    pe_pin_out[p] = aux_gpio_out[p];
+            for (pad_p = 0; pad_p < 8; pad_p = pad_p + 1) begin
+                if (aux_gpio_valid[pad_p]) begin
+                    pe_pin_oe[pad_p]  = aux_gpio_oe[pad_p];
+                    pe_pin_out[pad_p] = aux_gpio_out[pad_p];
                 end
             end
 
@@ -144,25 +153,26 @@ module okpe_core (
 
             // 4. Apply CFG_PINS mode per pin:
             //    00 = Input (Hi-Z), 01 = Push-Pull, 10 = Open-Drain (drives 0 only)
-            for (int p = 0; p < 8; p++) begin
-                if ((cfg_pins[p*2 +: 2] == 2'b01) && pe_pin_oe[p]) begin
-                    gpio_oe[p]    = 1'b1;
-                    gpio_out[p]   = pe_pin_out[p];
-                    sample_vec[p] = pe_pin_out[p];
-                end else if ((cfg_pins[p*2 +: 2] == 2'b10) && pe_pin_oe[p] && (pe_pin_out[p] == 1'b0)) begin
-                    gpio_oe[p]    = 1'b1;
-                    gpio_out[p]   = 1'b0;
-                    sample_vec[p] = 1'b0;
+            for (pad_p = 0; pad_p < 8; pad_p = pad_p + 1) begin
+                if ((cfg_pins[pad_p*2 +: 2] == 2'b01) && pe_pin_oe[pad_p]) begin
+                    gpio_oe[pad_p]    = 1'b1;
+                    gpio_out[pad_p]   = pe_pin_out[pad_p];
+                    sample_vec[pad_p] = pe_pin_out[pad_p];
+                end else if ((cfg_pins[pad_p*2 +: 2] == 2'b10) && pe_pin_oe[pad_p] && (pe_pin_out[pad_p] == 1'b0)) begin
+                    gpio_oe[pad_p]    = 1'b1;
+                    gpio_out[pad_p]   = 1'b0;
+                    sample_vec[pad_p] = 1'b0;
                 end else begin
-                    gpio_oe[p]    = 1'b0;
-                    gpio_out[p]   = 1'b0;
-                    sample_vec[p] = gpio_in[p];
+                    gpio_oe[pad_p]    = 1'b0;
+                    gpio_out[pad_p]   = 1'b0;
+                    sample_vec[pad_p] = gpio_in[pad_p];
                 end
             end
         end
     end
+
     // -------------------------------------------------------------------------
-    // Pure Helper Functions (No external signal writes -> Zero MULTIDRIVEN)
+    // Pure Helper Functions
     // -------------------------------------------------------------------------
     function automatic logic [2:0] decode_lanes(input logic [1:0] lanes_enc);
         case (lanes_enc)
@@ -264,315 +274,372 @@ module okpe_core (
     endfunction
 
     // -------------------------------------------------------------------------
-    // Single-Process Synchronous Engine (Zero MULTIDRIVEN warnings)
+    // Shared Memory Read Multiplexers (Eliminates duplicate mux trees)
+    //   - desc_rd0: Primary descriptor / boot preamble read port
+    //   - desc_rd1: Target descriptor read port for 0-cycle GOTO/LOOP/GPIO_WR(0)
     // -------------------------------------------------------------------------
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            state           <= STATE_IDLE;
-            boot_idx        <= 2'd0;
-            booted          <= 1'b0;
-            cfg_clk         <= 16'h0100;
-            cfg_pins        <= 16'h0000;
-            cfg_pinmux      <= 16'h0000;
-            cfg_rsvd        <= 16'h0000;
-            pin_cs_n        <= 3'd1;
-            pin_sclk        <= 3'd0;
-            pin_data0       <= 3'd2;
-            cpol            <= 1'b0;
-            cpha            <= 1'b0;
-            shift_msb       <= 1'b1;
-            cur_pc          <= 5'd0;
-            seg_pc          <= 5'd4;
-            cur_seg         <= 16'h0000;
-            tick_cnt        <= 8'd0;
-            bit_cnt         <= 4'd0;
-            tx_sr           <= 8'h00;
-            rx_sr           <= 8'h00;
-            tx_hold         <= 8'h00;
-            tx_hold_valid   <= 1'b0;
-            rx_hold         <= 8'h00;
-            tx_ptr          <= 5'd0;
-            rx_ptr          <= 5'd0;
-            loop_cnt        <= 4'd0;
-            loop_active     <= 1'b0;
-            branch_taken    <= 1'b0;
-            cur_full_period <= 9'd2;
-            div_int_cnt     <= 9'd1;
-            div_frac_acc    <= 8'd0;
-            baud_phase      <= 1'b0;
-            sclk_out        <= 1'b0;
-            cs_n_out        <= 1'b1;
-            data_oe         <= 4'b0000;
-            data_out        <= 4'b0000;
-            aux_gpio_valid  <= 8'h00;
-            aux_gpio_oe     <= 8'h00;
-            aux_gpio_out    <= 8'h00;
-            pe_done         <= 1'b0;
-            tx_buf_half     <= 1'b0;
-            rx_buf_half     <= 1'b0;
-            tx_half_strobe  <= 1'b0;
-            rx_half_strobe  <= 1'b0;
-        end else begin
-            // Working automatic variables initialized to current register state
-            automatic state_t      v_state           = state;
-            automatic logic [1:0]  v_boot_idx        = boot_idx;
-            automatic logic        v_booted          = booted;
-            automatic logic [15:0] v_cfg_clk         = cfg_clk;
-            automatic logic [15:0] v_cfg_pins        = cfg_pins;
-            automatic logic [15:0] v_cfg_pinmux      = cfg_pinmux;
-            automatic logic [15:0] v_cfg_rsvd        = cfg_rsvd;
-            automatic logic [2:0]  v_pin_cs_n        = pin_cs_n;
-            automatic logic [2:0]  v_pin_sclk        = pin_sclk;
-            automatic logic [2:0]  v_pin_data0       = pin_data0;
-            automatic logic        v_cpol            = cpol;
-            automatic logic        v_cpha            = cpha;
-            automatic logic        v_shift_msb       = shift_msb;
+    wire [4:0]  desc_addr0  = (state == STATE_BOOT) ? {3'b000, boot_idx} : seg_pc;
+    wire [15:0] desc_rd0    = {desc_ram_hi[desc_addr0], desc_ram_lo[desc_addr0]};
 
-            automatic logic [4:0]  v_cur_pc          = cur_pc;
-            automatic logic [4:0]  v_seg_pc          = seg_pc;
-            automatic logic [15:0] v_cur_seg         = cur_seg;
-            automatic logic [7:0]  v_tick_cnt        = tick_cnt;
-            automatic logic [3:0]  v_bit_cnt         = bit_cnt;
-            automatic logic [7:0]  v_tx_sr           = tx_sr;
-            automatic logic [7:0]  v_rx_sr           = rx_sr;
-            automatic logic [7:0]  v_tx_hold         = tx_hold;
-            automatic logic        v_tx_hold_valid   = tx_hold_valid;
-            automatic logic [7:0]  v_rx_hold         = rx_hold;
-            automatic logic [4:0]  v_tx_ptr          = tx_ptr;
-            automatic logic [4:0]  v_rx_ptr          = rx_ptr;
-            automatic logic [3:0]  v_loop_cnt        = loop_cnt;
-            automatic logic        v_loop_active     = loop_active;
+    logic [4:0] desc_addr1;
+    wire [15:0] desc_rd1    = {desc_ram_hi[desc_addr1], desc_ram_lo[desc_addr1]};
 
-            automatic logic [8:0]  v_cur_full_period = cur_full_period;
-            automatic logic [8:0]  v_div_int_cnt     = div_int_cnt;
-            automatic logic [7:0]  v_div_frac_acc    = div_frac_acc;
-            automatic logic        v_baud_phase      = baud_phase;
+    logic [4:0] tx_rd_addr;
 
-            automatic logic        v_sclk_out        = sclk_out;
-            automatic logic        v_cs_n_out        = cs_n_out;
-            automatic logic [3:0]  v_data_oe         = data_oe;
-            automatic logic [3:0]  v_data_out        = data_out;
-            automatic logic [7:0]  v_aux_gpio_valid  = aux_gpio_valid;
-            automatic logic [7:0]  v_aux_gpio_oe     = aux_gpio_oe;
-            automatic logic [7:0]  v_aux_gpio_out    = aux_gpio_out;
+    // -------------------------------------------------------------------------
+    // Next-State Combinational Signals
+    // -------------------------------------------------------------------------
+    state_t      v_state;
+    logic [1:0]  v_boot_idx;
+    logic        v_booted;
+    logic [15:0] v_cfg_clk, v_cfg_pins, v_cfg_pinmux, v_cfg_rsvd;
+    logic [2:0]  v_pin_cs_n, v_pin_sclk, v_pin_data0;
+    logic        v_cpol, v_cpha, v_shift_msb;
 
-            automatic logic        v_tx_buf_half     = tx_buf_half;
-            automatic logic        v_rx_buf_half     = rx_buf_half;
+    logic [4:0]  v_cur_pc, v_seg_pc;
+    logic [15:0] v_cur_seg;
+    logic [7:0]  v_tick_cnt;
+    logic [3:0]  v_bit_cnt;
+    logic [7:0]  v_tx_sr, v_rx_sr, v_tx_hold, v_rx_hold;
+    logic        v_tx_hold_valid;
+    logic        v_tx_prefetch_pend;
+    logic [4:0]  v_tx_ptr, v_rx_ptr;
+    logic [3:0]  v_loop_cnt;
+    logic        v_loop_active;
 
-            automatic logic        v_pe_done         = 1'b0;
-            automatic logic        v_branch_taken    = 1'b0;
-            automatic logic        v_tx_half_strobe  = 1'b0;
-            automatic logic        v_rx_half_strobe  = 1'b0;
+    logic [8:0]  v_cur_full_period, v_div_int_cnt;
+    logic [7:0]  v_div_frac_acc;
+    logic        v_baud_phase;
 
-            automatic logic        do_fetch          = 1'b0;
-            automatic logic        do_reset_baud_p0  = 1'b0;
+    logic        v_sclk_out, v_cs_n_out;
+    logic [3:0]  v_data_oe, v_data_out;
+    logic [7:0]  v_aux_gpio_valid, v_aux_gpio_oe, v_aux_gpio_out;
 
-            // Host write to Unified RAM
-            if (host_we) begin
-                ram[host_addr] <= host_wdata;
-                if (host_addr < 7'h40) begin
-                    v_booted = 1'b0;
+    logic        v_tx_buf_half, v_rx_buf_half;
+    logic        v_pe_done, v_branch_taken, v_tx_half_strobe, v_rx_half_strobe;
+
+    logic        core_rx_we;
+    logic [4:0]  core_rx_waddr;
+    logic [7:0]  core_rx_wdata;
+
+    // Temporary scratch variables for always_comb
+    logic        do_fetch;
+    logic        do_reset_baud_p0;
+    logic        tx_port_used;
+    logic [15:0] b_word;
+    logic [8:0]  int_pre, sum_f, fh, rh;
+    logic [7:0]  frac_pre;
+    logic [1:0]  dir_mode, tx_base, rx_base;
+    logic [2:0]  lanes;
+    logic        pin_sel, rx_pin, tx_en, rx_en;
+    logic [4:0]  old_rx, old_tx;
+    logic [10:0] rem_bits, total_bits;
+    logic [15:0] seg_w;
+    int          stage_i, bit_i;
+
+    always_comb begin
+        v_state            = state;
+        v_boot_idx         = boot_idx;
+        v_booted           = booted;
+        v_cfg_clk          = cfg_clk;
+        v_cfg_pins         = cfg_pins;
+        v_cfg_pinmux       = cfg_pinmux;
+        v_cfg_rsvd         = cfg_rsvd;
+        v_pin_cs_n         = pin_cs_n;
+        v_pin_sclk         = pin_sclk;
+        v_pin_data0        = pin_data0;
+        v_cpol             = cpol;
+        v_cpha             = cpha;
+        v_shift_msb        = shift_msb;
+
+        v_cur_pc           = cur_pc;
+        v_seg_pc           = seg_pc;
+        v_cur_seg          = cur_seg;
+        v_tick_cnt         = tick_cnt;
+        v_bit_cnt          = bit_cnt;
+        v_tx_sr            = tx_sr;
+        v_rx_sr            = rx_sr;
+        v_tx_hold          = tx_hold;
+        v_tx_hold_valid    = tx_hold_valid;
+        v_tx_prefetch_pend = tx_prefetch_pend;
+        v_rx_hold          = rx_hold;
+        v_tx_ptr           = tx_ptr;
+        v_rx_ptr           = rx_ptr;
+        v_loop_cnt         = loop_cnt;
+        v_loop_active      = loop_active;
+
+        v_cur_full_period  = cur_full_period;
+        v_div_int_cnt      = div_int_cnt;
+        v_div_frac_acc     = div_frac_acc;
+        v_baud_phase       = baud_phase;
+
+        v_sclk_out         = sclk_out;
+        v_cs_n_out         = cs_n_out;
+        v_data_oe          = data_oe;
+        v_data_out         = data_out;
+        v_aux_gpio_valid   = aux_gpio_valid;
+        v_aux_gpio_oe      = aux_gpio_oe;
+        v_aux_gpio_out     = aux_gpio_out;
+
+        v_tx_buf_half      = tx_buf_half;
+        v_rx_buf_half      = rx_buf_half;
+
+        v_pe_done          = 1'b0;
+        v_branch_taken     = 1'b0;
+        v_tx_half_strobe   = 1'b0;
+        v_rx_half_strobe   = 1'b0;
+
+        core_rx_we         = 1'b0;
+        core_rx_waddr      = 5'd0;
+        core_rx_wdata      = 8'h00;
+
+        desc_addr1         = seg_pc;
+        tx_rd_addr         = tx_ptr;
+        tx_port_used       = 1'b0;
+
+        do_fetch           = 1'b0;
+        do_reset_baud_p0   = 1'b0;
+        b_word             = 16'h0000;
+        int_pre            = 9'd1;
+        frac_pre           = 8'd0;
+        sum_f              = 9'd0;
+        fh                 = 9'd1;
+        rh                 = 9'd1;
+        dir_mode           = 2'd0;
+        tx_base            = 2'd0;
+        rx_base            = 2'd0;
+        lanes              = 3'd1;
+        pin_sel            = 1'b0;
+        rx_pin             = 1'b0;
+        tx_en              = 1'b0;
+        rx_en              = 1'b0;
+        old_rx             = 5'd0;
+        old_tx             = 5'd0;
+        rem_bits           = 11'd0;
+        total_bits         = 11'd0;
+        seg_w              = 16'h0000;
+        stage_i            = 0;
+        bit_i              = 0;
+
+        if (host_we && (host_addr < 7'h40)) begin
+            v_booted = 1'b0;
+        end
+
+        if (pe_abort) begin
+            v_state            = STATE_IDLE;
+            v_cs_n_out         = 1'b1;
+            v_sclk_out         = v_cpol;
+            v_data_oe          = 4'b0000;
+            v_tx_hold_valid    = 1'b0;
+            v_tx_prefetch_pend = 1'b0;
+            v_loop_active      = 1'b0;
+            v_baud_phase       = 1'b0;
+        end else if (v_state == STATE_IDLE) begin
+            if (pe_start) begin
+                if (pe_reconfig || !v_booted) begin
+                    v_state    = STATE_BOOT;
+                    v_boot_idx = 2'd0;
+                end else begin
+                    v_seg_pc = 5'd4;
+                    v_state  = STATE_FETCH;
                 end
             end
-
-            // Main State Machine
-            if (pe_abort) begin
-                v_state         = STATE_IDLE;
-                v_cs_n_out      = 1'b1;
-                v_sclk_out      = v_cpol;
-                v_data_oe       = 4'b0000;
-                v_tx_hold_valid = 1'b0;
-                v_loop_active   = 1'b0;
-                v_baud_phase    = 1'b0;
-            end else if (v_state == STATE_IDLE) begin
-                if (pe_start) begin
-                    if (pe_reconfig || !v_booted) begin
-                        v_state    = STATE_BOOT;
-                        v_boot_idx = 2'd0;
-                    end else begin
-                        v_seg_pc = 5'd4;
-                        v_state  = STATE_FETCH;
-                    end
+        end else if (v_state == STATE_BOOT) begin
+            b_word = desc_rd0;
+            case (v_boot_idx)
+                2'd0: begin
+                    v_cfg_clk      = b_word;
+                    v_div_int_cnt  = 9'd1;
+                    v_div_frac_acc = 8'd0;
+                    v_boot_idx     = 2'd1;
                 end
-            end else if (v_state == STATE_BOOT) begin
-                automatic logic [15:0] b_word = {ram[{4'b0000, v_boot_idx, 1'b1}], ram[{4'b0000, v_boot_idx, 1'b0}]};
-                case (v_boot_idx)
-                    2'd0: begin
-                        v_cfg_clk      = b_word;
-                        v_div_int_cnt  = 9'd1;
-                        v_div_frac_acc = 8'd0;
-                        v_boot_idx     = 2'd1;
-                    end
-                    2'd1: begin
-                        v_cfg_pins = b_word;
-                        v_boot_idx = 2'd2;
-                    end
-                    2'd2: begin
-                        v_cfg_pinmux = b_word;
-                        v_pin_cs_n   = b_word[12:10];
-                        v_pin_sclk   = b_word[9:7];
-                        v_cpol       = b_word[5];
-                        v_cpha       = b_word[4];
-                        v_pin_data0  = b_word[3:1];
-                        v_shift_msb  = b_word[0];
-                        v_sclk_out   = b_word[5];
-                        v_cs_n_out   = 1'b1;
-                        v_boot_idx   = 2'd3;
-                    end
-                    2'd3: begin
-                        v_cfg_rsvd      = b_word;
-                        v_tx_ptr        = 5'd0;
-                        v_rx_ptr        = 5'd0;
-                        v_tx_buf_half   = 1'b0;
-                        v_rx_buf_half   = 1'b0;
-                        v_tx_hold_valid = 1'b0;
-                        v_seg_pc        = 5'd4;
-                        v_booted        = 1'b1;
-                        v_boot_idx      = 2'd0;
-                        v_state         = STATE_FETCH;
-                    end
-                endcase
-            end else if (v_state == STATE_FETCH) begin
+                2'd1: begin
+                    v_cfg_pins = b_word;
+                    v_boot_idx = 2'd2;
+                end
+                2'd2: begin
+                    v_cfg_pinmux = b_word;
+                    v_pin_cs_n   = b_word[12:10];
+                    v_pin_sclk   = b_word[9:7];
+                    v_cpol       = b_word[5];
+                    v_cpha       = b_word[4];
+                    v_pin_data0  = b_word[3:1];
+                    v_shift_msb  = b_word[0];
+                    v_sclk_out   = b_word[5];
+                    v_cs_n_out   = 1'b1;
+                    v_boot_idx   = 2'd3;
+                end
+                2'd3: begin
+                    v_cfg_rsvd         = b_word;
+                    v_tx_ptr           = 5'd0;
+                    v_rx_ptr           = 5'd0;
+                    v_tx_buf_half      = 1'b0;
+                    v_rx_buf_half      = 1'b0;
+                    v_tx_hold_valid    = 1'b0;
+                    v_tx_prefetch_pend = 1'b0;
+                    v_seg_pc           = 5'd4;
+                    v_booted           = 1'b1;
+                    v_boot_idx         = 2'd0;
+                    v_state            = STATE_FETCH;
+                end
+            endcase
+        end else if (v_state == STATE_FETCH) begin
+            do_reset_baud_p0 = 1'b1;
+            do_fetch         = 1'b1;
+        end else if (v_state == STATE_RUN) begin
+            // Service pending 1-port TX_HOLD prefetch on the cycle immediately after TX_SR load
+            if (v_tx_prefetch_pend) begin
+                tx_rd_addr         = v_tx_ptr;
+                tx_port_used       = 1'b1;
+                v_tx_hold          = tx_buf[v_tx_ptr];
+                v_tx_hold_valid    = 1'b1;
+                v_tx_prefetch_pend = 1'b0;
+                old_tx             = v_tx_ptr;
+                v_tx_ptr           = v_tx_ptr + 5'd1;
+                v_tx_buf_half      = v_tx_ptr[4];
+                if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
+            end
+
+            if (v_cur_seg[15:14] == 2'b10 && (sample_vec[v_cur_seg[9:7]] == v_cur_seg[10])) begin
+                v_sclk_out       = v_cpol;
                 do_reset_baud_p0 = 1'b1;
                 do_fetch         = 1'b1;
-            end else if (v_state == STATE_RUN) begin
-                if (v_cur_seg[15:14] == 2'b10 && (sample_vec[v_cur_seg[9:7]] == v_cur_seg[10])) begin
-                    // WAIT_SEG matched pin polarity on this system clock cycle
-                    v_sclk_out       = v_cpol;
-                    do_reset_baud_p0 = 1'b1;
-                    do_fetch         = 1'b1;
-                end else if (v_div_int_cnt <= 9'd1) begin
-                    // Current half-period expired: load next half-period for (1 - v_baud_phase)
-                    automatic logic [8:0] int_pre = (v_cfg_clk[15:8] == 8'd0) ? 9'd1 : {1'b0, v_cfg_clk[15:8]};
-                    automatic logic [7:0] frac_pre = v_cfg_clk[7:0];
-                    if (~v_baud_phase == 1'b0) begin
-                        automatic logic [8:0] sum_f = {1'b0, v_div_frac_acc} + {1'b0, frac_pre};
-                        automatic logic [8:0] fh;
-                        v_div_frac_acc    = sum_f[7:0];
-                        v_cur_full_period = int_pre + {8'd0, sum_f[8]};
-                        fh                = v_cur_full_period >> 1;
-                        v_div_int_cnt     = (fh == 9'd0) ? 9'd1 : fh;
-                    end else begin
-                        automatic logic [8:0] fh = (v_cur_full_period >> 1) == 9'd0 ? 9'd1 : (v_cur_full_period >> 1);
-                        automatic logic [8:0] rh = (v_cur_full_period > fh) ? (v_cur_full_period - fh) : 9'd1;
-                        v_div_int_cnt     = (rh == 9'd0) ? 9'd1 : rh;
-                    end
+            end else if (v_div_int_cnt <= 9'd1) begin
+                int_pre  = (v_cfg_clk[15:8] == 8'd0) ? 9'd1 : {1'b0, v_cfg_clk[15:8]};
+                frac_pre = v_cfg_clk[7:0];
+                if (~v_baud_phase == 1'b0) begin
+                    sum_f             = {1'b0, v_div_frac_acc} + {1'b0, frac_pre};
+                    v_div_frac_acc    = sum_f[7:0];
+                    v_cur_full_period = int_pre + {8'd0, sum_f[8]};
+                    fh                = v_cur_full_period >> 1;
+                    v_div_int_cnt     = (fh == 9'd0) ? 9'd1 : fh;
+                end else begin
+                    fh            = (v_cur_full_period >> 1) == 9'd0 ? 9'd1 : (v_cur_full_period >> 1);
+                    rh            = (v_cur_full_period > fh) ? (v_cur_full_period - fh) : 9'd1;
+                    v_div_int_cnt = (rh == 9'd0) ? 9'd1 : rh;
+                end
 
-                    // Execute half-tick of active segment
-                    case (v_cur_seg[15:14])
-                        2'b11: begin // CTRL_SEG
-                            if (v_cur_seg[13:12] == 2'b00) begin
-                                v_cs_n_out = 1'b1;
-                                v_sclk_out = v_cpol;
-                                if (v_cur_seg[11]) v_pe_done = 1'b1;
-                                v_state    = STATE_IDLE;
-                            end else begin
-                                if (v_baud_phase == 1'b0) begin
-                                    v_baud_phase = 1'b1;
-                                end else begin
-                                    v_baud_phase = 1'b0;
-                                    v_tick_cnt   = v_tick_cnt - 8'd1;
-                                    if (v_tick_cnt == 8'd0) do_fetch = 1'b1;
-                                end
-                            end
-                        end
-
-                        2'b10: begin // WAIT_SEG
+                case (v_cur_seg[15:14])
+                    2'b11: begin // CTRL_SEG
+                        if (v_cur_seg[13:12] == 2'b00) begin
+                            v_cs_n_out = 1'b1;
+                            v_sclk_out = v_cpol;
+                            if (v_cur_seg[11]) v_pe_done = 1'b1;
+                            v_state    = STATE_IDLE;
+                        end else begin
                             if (v_baud_phase == 1'b0) begin
-                                if (v_cur_seg[12]) v_sclk_out = ~v_cpol;
                                 v_baud_phase = 1'b1;
                             end else begin
-                                if (v_cur_seg[12]) v_sclk_out = v_cpol;
-                                v_baud_phase = 1'b0;
-                                if (v_tick_cnt > 8'd0) begin
-                                    v_tick_cnt = v_tick_cnt - 8'd1;
-                                    if (v_tick_cnt == 8'd0) do_fetch = 1'b1;
-                                end
-                            end
-                        end
-
-                        2'b00: begin // CONST_SEG
-                            if (v_baud_phase == 1'b0) begin
-                                if (v_cur_seg[12]) begin
-                                    v_sclk_out = ~v_cpol;
-                                    if (v_cpha == 1'b1) begin
-                                        v_data_oe  = {4{v_cur_seg[11]}};
-                                        v_data_out = v_cur_seg[10:7];
-                                    end
-                                end
-                                v_baud_phase = 1'b1;
-                            end else begin
-                                if (v_cur_seg[12]) v_sclk_out = v_cpol;
                                 v_baud_phase = 1'b0;
                                 v_tick_cnt   = v_tick_cnt - 8'd1;
                                 if (v_tick_cnt == 8'd0) do_fetch = 1'b1;
                             end
                         end
+                    end
 
-                        2'b01: begin // DATA_SEG
-                            automatic logic [1:0] dir_mode = v_cur_seg[11:10];
-                            automatic logic [2:0] lanes    = decode_lanes(v_cur_seg[9:8]);
-                            automatic logic       pin_sel  = v_cur_seg[7];
-                            automatic logic       rx_pin   = (dir_mode == 2'b11) ? 1'b1 : pin_sel;
-                            automatic logic       tx_en    = (dir_mode != 2'b00);
-                            automatic logic       rx_en    = (dir_mode != 2'b01);
-                            automatic logic [1:0] tx_base  = (dir_mode == 2'b01 && pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
-
-                            if (v_baud_phase == 1'b0) begin
-                                if (v_cur_seg[12]) v_sclk_out = ~v_cpol;
-                                if (v_cpha == 1'b0) begin
-                                    if (rx_en) begin
-                                        v_rx_sr = calc_sample_rx_lanes(v_rx_sr, v_shift_msb, lanes, rx_pin, v_pin_data0, sample_vec);
-                                    end
-                                end else begin
-                                    if (tx_en) begin
-                                        v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
-                                    end
-                                    if (dir_mode == 2'b11 && pin_sel && (v_tick_cnt == 8'd1)) begin
-                                        v_data_out[2] = 1'b1;
-                                    end
-                                end
-                                v_baud_phase = 1'b1;
-                            end else begin
-                                if (v_cur_seg[12]) v_sclk_out = v_cpol;
-                                if (v_cpha == 1'b1) begin
-                                    if (rx_en) begin
-                                        v_rx_sr = calc_sample_rx_lanes(v_rx_sr, v_shift_msb, lanes, rx_pin, v_pin_data0, sample_vec);
-                                    end
-                                end
-
-                                if (tx_en) begin
-                                    v_tx_sr = calc_shift_tx_sr(v_tx_sr, v_shift_msb, lanes);
-                                end
-                                v_bit_cnt  = v_bit_cnt + {1'b0, lanes};
+                    2'b10: begin // WAIT_SEG
+                        if (v_baud_phase == 1'b0) begin
+                            if (v_cur_seg[12]) v_sclk_out = ~v_cpol;
+                            v_baud_phase = 1'b1;
+                        end else begin
+                            if (v_cur_seg[12]) v_sclk_out = v_cpol;
+                            v_baud_phase = 1'b0;
+                            if (v_tick_cnt > 8'd0) begin
                                 v_tick_cnt = v_tick_cnt - 8'd1;
+                                if (v_tick_cnt == 8'd0) do_fetch = 1'b1;
+                            end
+                        end
+                    end
 
-                                if (v_bit_cnt >= 4'd8) begin
-                                    v_bit_cnt = 4'd0;
-                                    if (rx_en) begin
-                                        automatic logic [4:0] old_rx = v_rx_ptr;
-                                        v_rx_hold = v_rx_sr;
-                                        ram[RX_BUF_BASE + {2'b00, v_rx_ptr}] <= v_rx_sr;
-                                        v_rx_ptr      = v_rx_ptr + 5'd1;
-                                        v_rx_buf_half = v_rx_ptr[4];
-                                        if (v_rx_ptr[4] != old_rx[4]) v_rx_half_strobe = 1'b1;
-                                        v_rx_sr = 8'h00;
-                                    end
-                                    if (tx_en && (v_tick_cnt > 8'd0)) begin
-                                        automatic logic [4:0] old_tx;
-                                        automatic logic [10:0] rem_bits = v_tick_cnt * lanes;
-                                        if (!v_tx_hold_valid) begin
-                                            v_tx_sr       = ram[TX_BUF_BASE + {2'b00, v_tx_ptr}];
-                                            old_tx        = v_tx_ptr;
-                                            v_tx_ptr      = v_tx_ptr + 5'd1;
-                                            v_tx_buf_half = v_tx_ptr[4];
-                                            if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
-                                        end else begin
-                                            v_tx_sr         = v_tx_hold;
-                                            v_tx_hold_valid = 1'b0;
-                                        end
+                    2'b00: begin // CONST_SEG
+                        if (v_baud_phase == 1'b0) begin
+                            if (v_cur_seg[12]) begin
+                                v_sclk_out = ~v_cpol;
+                                if (v_cpha == 1'b1) begin
+                                    v_data_oe  = {4{v_cur_seg[11]}};
+                                    v_data_out = v_cur_seg[10:7];
+                                end
+                            end
+                            v_baud_phase = 1'b1;
+                        end else begin
+                            if (v_cur_seg[12]) v_sclk_out = v_cpol;
+                            v_baud_phase = 1'b0;
+                            v_tick_cnt   = v_tick_cnt - 8'd1;
+                            if (v_tick_cnt == 8'd0) do_fetch = 1'b1;
+                        end
+                    end
+
+                    2'b01: begin // DATA_SEG
+                        dir_mode = v_cur_seg[11:10];
+                        lanes    = decode_lanes(v_cur_seg[9:8]);
+                        pin_sel  = v_cur_seg[7];
+                        rx_pin   = (dir_mode == 2'b11) ? 1'b1 : pin_sel;
+                        tx_en    = (dir_mode != 2'b00);
+                        rx_en    = (dir_mode != 2'b01);
+                        tx_base  = (dir_mode == 2'b01 && pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
+
+                        if (v_baud_phase == 1'b0) begin
+                            if (v_cur_seg[12]) v_sclk_out = ~v_cpol;
+                            if (v_cpha == 1'b0) begin
+                                if (rx_en) begin
+                                    v_rx_sr = calc_sample_rx_lanes(v_rx_sr, v_shift_msb, lanes, rx_pin, v_pin_data0, sample_vec);
+                                end
+                            end else begin
+                                if (tx_en) begin
+                                    v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
+                                end
+                                if (dir_mode == 2'b11 && pin_sel && (v_tick_cnt == 8'd1)) begin
+                                    v_data_out[2] = 1'b1;
+                                end
+                            end
+                            v_baud_phase = 1'b1;
+                        end else begin
+                            if (v_cur_seg[12]) v_sclk_out = v_cpol;
+                            if (v_cpha == 1'b1) begin
+                                if (rx_en) begin
+                                    v_rx_sr = calc_sample_rx_lanes(v_rx_sr, v_shift_msb, lanes, rx_pin, v_pin_data0, sample_vec);
+                                end
+                            end
+
+                            if (tx_en) begin
+                                v_tx_sr = calc_shift_tx_sr(v_tx_sr, v_shift_msb, lanes);
+                            end
+                            v_bit_cnt  = v_bit_cnt + {1'b0, lanes};
+                            v_tick_cnt = v_tick_cnt - 8'd1;
+
+                            if (v_bit_cnt >= 4'd8) begin
+                                v_bit_cnt = 4'd0;
+                                if (rx_en) begin
+                                    old_rx        = v_rx_ptr;
+                                    v_rx_hold     = v_rx_sr;
+                                    core_rx_we    = 1'b1;
+                                    core_rx_waddr = v_rx_ptr;
+                                    core_rx_wdata = v_rx_sr;
+                                    v_rx_ptr      = v_rx_ptr + 5'd1;
+                                    v_rx_buf_half = v_rx_ptr[4];
+                                    if (v_rx_ptr[4] != old_rx[4]) v_rx_half_strobe = 1'b1;
+                                    v_rx_sr       = 8'h00;
+                                end
+                                if (tx_en && (v_tick_cnt > 8'd0)) begin
+                                    rem_bits = v_tick_cnt * lanes;
+                                    if (!v_tx_hold_valid) begin
+                                        tx_rd_addr    = v_tx_ptr;
+                                        tx_port_used  = 1'b1;
+                                        v_tx_sr       = tx_buf[v_tx_ptr];
+                                        old_tx        = v_tx_ptr;
+                                        v_tx_ptr      = v_tx_ptr + 5'd1;
+                                        v_tx_buf_half = v_tx_ptr[4];
+                                        if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
                                         if (rem_bits > 11'd8) begin
-                                            v_tx_hold       = ram[TX_BUF_BASE + {2'b00, v_tx_ptr}];
+                                            v_tx_prefetch_pend = 1'b1;
+                                        end
+                                    end else begin
+                                        v_tx_sr         = v_tx_hold;
+                                        v_tx_hold_valid = 1'b0;
+                                        if (rem_bits > 11'd8) begin
+                                            tx_rd_addr      = v_tx_ptr;
+                                            tx_port_used    = 1'b1;
+                                            v_tx_hold       = tx_buf[v_tx_ptr];
                                             v_tx_hold_valid = 1'b1;
                                             old_tx          = v_tx_ptr;
                                             v_tx_ptr        = v_tx_ptr + 5'd1;
@@ -581,224 +648,310 @@ module okpe_core (
                                         end
                                     end
                                 end
+                            end
 
-                                v_baud_phase = 1'b0;
-                                if (v_tick_cnt == 8'd0) begin
-                                    if (rx_en && (v_bit_cnt > 4'd0)) begin
-                                        automatic logic [4:0] old_rx = v_rx_ptr;
-                                        v_rx_hold = v_rx_sr;
-                                        ram[RX_BUF_BASE + {2'b00, v_rx_ptr}] <= v_rx_sr;
-                                        v_rx_ptr      = v_rx_ptr + 5'd1;
-                                        v_rx_buf_half = v_rx_ptr[4];
-                                        if (v_rx_ptr[4] != old_rx[4]) v_rx_half_strobe = 1'b1;
-                                        v_bit_cnt = 4'd0;
-                                    end
-                                    do_fetch = 1'b1;
-                                end else begin
-                                    if (tx_en && (v_cpha == 1'b0 || !v_cur_seg[12])) begin
-                                        v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
-                                        if (dir_mode == 2'b11 && pin_sel && (v_tick_cnt == 8'd1)) begin
-                                            v_data_out[2] = 1'b1;
-                                        end
+                            v_baud_phase = 1'b0;
+                            if (v_tick_cnt == 8'd0) begin
+                                if (rx_en && (v_bit_cnt > 4'd0)) begin
+                                    old_rx        = v_rx_ptr;
+                                    v_rx_hold     = v_rx_sr;
+                                    core_rx_we    = 1'b1;
+                                    core_rx_waddr = v_rx_ptr;
+                                    core_rx_wdata = v_rx_sr;
+                                    v_rx_ptr      = v_rx_ptr + 5'd1;
+                                    v_rx_buf_half = v_rx_ptr[4];
+                                    if (v_rx_ptr[4] != old_rx[4]) v_rx_half_strobe = 1'b1;
+                                    v_bit_cnt     = 4'd0;
+                                end
+                                do_fetch = 1'b1;
+                            end else begin
+                                if (tx_en && (v_cpha == 1'b0 || !v_cur_seg[12])) begin
+                                    v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
+                                    if (dir_mode == 2'b11 && pin_sel && (v_tick_cnt == 8'd1)) begin
+                                        v_data_out[2] = 1'b1;
                                     end
                                 end
                             end
                         end
-                    endcase
-                end else begin
-                    v_div_int_cnt = v_div_int_cnt - 9'd1;
-                end
+                    end
+                endcase
+            end else begin
+                v_div_int_cnt = v_div_int_cnt - 9'd1;
             end
+        end
 
-            // Reset baud divider to Phase 0 if requested (STATE_FETCH or WAIT_SEG match)
-            if (do_reset_baud_p0) begin
-                automatic logic [8:0] int_pre = (v_cfg_clk[15:8] == 8'd0) ? 9'd1 : {1'b0, v_cfg_clk[15:8]};
-                automatic logic [7:0] frac_pre = v_cfg_clk[7:0];
-                automatic logic [8:0] sum_f = {1'b0, v_div_frac_acc} + {1'b0, frac_pre};
-                automatic logic [8:0] fh;
-                v_div_frac_acc    = sum_f[7:0];
-                v_cur_full_period = int_pre + {8'd0, sum_f[8]};
-                fh                = v_cur_full_period >> 1;
-                v_div_int_cnt     = (fh == 9'd0) ? 9'd1 : fh;
-            end
+        // Reset baud divider to Phase 0 if requested (STATE_FETCH or WAIT_SEG match)
+        if (do_reset_baud_p0) begin
+            int_pre           = (v_cfg_clk[15:8] == 8'd0) ? 9'd1 : {1'b0, v_cfg_clk[15:8]};
+            frac_pre          = v_cfg_clk[7:0];
+            sum_f             = {1'b0, v_div_frac_acc} + {1'b0, frac_pre};
+            v_div_frac_acc    = sum_f[7:0];
+            v_cur_full_period = int_pre + {8'd0, sum_f[8]};
+            fh                = v_cur_full_period >> 1;
+            v_div_int_cnt     = (fh == 9'd0) ? 9'd1 : fh;
+        end
 
-            // Prefetch & start next segment (2-stage unrolled for zero-cycle GOTO/LOOP/GPIO_WR(0))
-            for (int stage = 0; stage < 2; stage++) begin
-                if (do_fetch) begin
-                    automatic logic [15:0] seg_w = {ram[{1'b0, v_seg_pc, 1'b1}], ram[{1'b0, v_seg_pc, 1'b0}]};
-                    do_fetch  = 1'b0;
-                    v_cur_pc  = v_seg_pc;
-                    v_seg_pc  = v_seg_pc + 5'd1;
-                    v_cur_seg = seg_w;
+        // Prefetch & start next segment (2-stage unrolled using desc_rd0 and desc_rd1)
+        for (stage_i = 0; stage_i < 2; stage_i = stage_i + 1) begin
+            if (do_fetch) begin
+                seg_w = {desc_ram_hi[v_seg_pc], desc_ram_lo[v_seg_pc]};
+                do_fetch  = 1'b0;
+                v_cur_pc  = v_seg_pc;
+                v_seg_pc  = v_seg_pc + 5'd1;
+                v_cur_seg = seg_w;
 
-                    if (seg_w[15:14] == 2'b11) begin
-                        // CTRL_SEG
-                        if (seg_w[13:12] != 2'b11) begin
-                            if (seg_w[10]) begin
-                                v_tx_ptr        = 5'd0;
-                                v_tx_buf_half   = 1'b0;
-                                v_tx_hold_valid = 1'b0;
-                            end
-                            if (seg_w[9]) begin
-                                v_rx_ptr      = 5'd0;
-                                v_rx_buf_half = 1'b0;
-                            end
-                            if (seg_w[13:12] == 2'b00) begin
-                                v_baud_phase = 1'b0;
-                                v_state      = STATE_RUN;
-                            end else if (seg_w[13:12] == 2'b01) begin
-                                if (seg_w[11]) v_pe_done = 1'b1;
+                if (seg_w[15:14] == 2'b11) begin
+                    // CTRL_SEG
+                    if (seg_w[13:12] != 2'b11) begin
+                        if (seg_w[10]) begin
+                            v_tx_ptr           = 5'd0;
+                            v_tx_buf_half      = 1'b0;
+                            v_tx_hold_valid    = 1'b0;
+                            v_tx_prefetch_pend = 1'b0;
+                        end
+                        if (seg_w[9]) begin
+                            v_rx_ptr      = 5'd0;
+                            v_rx_buf_half = 1'b0;
+                        end
+                        if (seg_w[13:12] == 2'b00) begin
+                            v_baud_phase = 1'b0;
+                            v_state      = STATE_RUN;
+                        end else if (seg_w[13:12] == 2'b01) begin
+                            if (seg_w[11]) v_pe_done = 1'b1;
+                            v_branch_taken = 1'b1;
+                            v_seg_pc       = seg_w[4:0];
+                            do_fetch       = 1'b1;
+                        end else if (seg_w[13:12] == 2'b10) begin
+                            if (!v_loop_active) begin
+                                v_loop_cnt     = seg_w[8:5];
+                                v_loop_active  = 1'b1;
                                 v_branch_taken = 1'b1;
                                 v_seg_pc       = seg_w[4:0];
-                                do_fetch       = 1'b1;
-                            end else if (seg_w[13:12] == 2'b10) begin
-                                if (!v_loop_active) begin
-                                    v_loop_cnt     = seg_w[8:5];
-                                    v_loop_active  = 1'b1;
-                                    v_branch_taken = 1'b1;
-                                    v_seg_pc       = seg_w[4:0];
-                                end else if (v_loop_cnt > 4'd0) begin
-                                    v_loop_cnt     = v_loop_cnt - 4'd1;
-                                    v_branch_taken = 1'b1;
-                                    v_seg_pc       = seg_w[4:0];
-                                end else begin
-                                    v_loop_active = 1'b0;
-                                    if (seg_w[11]) v_pe_done = 1'b1;
-                                end
-                                do_fetch = 1'b1;
-                            end
-                        end else begin
-                            // GPIO_WR
-                            v_aux_gpio_valid[seg_w[9:7]] = 1'b1;
-                            v_aux_gpio_oe[seg_w[9:7]]    = seg_w[11];
-                            v_aux_gpio_out[seg_w[9:7]]   = seg_w[10];
-                            if (seg_w[6:0] == 7'd0) begin
-                                do_fetch = 1'b1;
+                            end else if (v_loop_cnt > 4'd0) begin
+                                v_loop_cnt     = v_loop_cnt - 4'd1;
+                                v_branch_taken = 1'b1;
+                                v_seg_pc       = seg_w[4:0];
                             end else begin
-                                v_tick_cnt   = {1'b0, seg_w[6:0]};
-                                v_baud_phase = 1'b0;
-                                v_state      = STATE_RUN;
+                                v_loop_active = 1'b0;
+                                if (seg_w[11]) v_pe_done = 1'b1;
                             end
+                            do_fetch = 1'b1;
                         end
                     end else begin
-                        v_cs_n_out   = seg_w[13];
-                        v_sclk_out   = v_cpol;
-                        v_baud_phase = 1'b0;
-
-                        if (seg_w[15:14] == 2'b00) begin
-                            // CONST_SEG
-                            v_tick_cnt = {1'b0, seg_w[6:0]} + 8'd1;
-                            if (v_cpha == 1'b0 || !seg_w[12]) begin
-                                v_data_oe  = {4{seg_w[11]}};
-                                v_data_out = seg_w[10:7];
-                            end
-                            v_state = STATE_RUN;
-                        end else if (seg_w[15:14] == 2'b01) begin
-                            // DATA_SEG
-                            automatic logic [1:0] dir_mode = seg_w[11:10];
-                            automatic logic [2:0] lanes    = decode_lanes(seg_w[9:8]);
-                            automatic logic       pin_sel  = seg_w[7];
-                            automatic logic [1:0] tx_base  = (dir_mode == 2'b01 && pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
-                            automatic logic [1:0] rx_base  = (pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
-
-                            v_tick_cnt      = {1'b0, seg_w[6:0]} + 8'd1;
-                            v_bit_cnt       = 4'd0;
-                            v_rx_sr         = 8'h00;
-                            v_tx_hold_valid = 1'b0;
-
-                            if (dir_mode == 2'b00) begin
-                                for (int i = 0; i < 4; i++) if (i < lanes) v_data_oe[rx_base + i[1:0]] = 1'b0;
-                            end else if (dir_mode == 2'b01) begin
-                                for (int i = 0; i < 4; i++) if (i < lanes) v_data_oe[tx_base + i[1:0]] = 1'b1;
-                            end else if (dir_mode == 2'b10) begin
-                                if (pin_sel && (lanes < 3'd4)) begin
-                                    for (int i = 0; i < 4; i++) if (i < lanes) v_data_oe[lanes[1:0] + i[1:0]] = 1'b0;
-                                end
-                                for (int i = 0; i < 4; i++) if (i < lanes) v_data_oe[i[1:0]] = 1'b1;
-                            end else begin
-                                v_data_oe[0]  = 1'b1;
-                                v_data_oe[1]  = 1'b0;
-                                v_data_oe[2]  = 1'b1;
-                                v_data_out[2] = (pin_sel && (v_tick_cnt == 8'd1) && (v_cpha == 1'b0 || !seg_w[12])) ? 1'b1 : 1'b0;
-                            end
-
-                            if (dir_mode != 2'b00) begin
-                                automatic logic [4:0]  old_tx     = v_tx_ptr;
-                                automatic logic [10:0] total_bits = v_tick_cnt * lanes;
-                                v_tx_sr       = ram[TX_BUF_BASE + {2'b00, v_tx_ptr}];
-                                v_tx_ptr      = v_tx_ptr + 5'd1;
-                                v_tx_buf_half = v_tx_ptr[4];
-                                if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
-
-                                if (total_bits > 11'd8) begin
-                                    v_tx_hold       = ram[TX_BUF_BASE + {2'b00, v_tx_ptr}];
-                                    v_tx_hold_valid = 1'b1;
-                                    old_tx          = v_tx_ptr;
-                                    v_tx_ptr        = v_tx_ptr + 5'd1;
-                                    v_tx_buf_half   = v_tx_ptr[4];
-                                    if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
-                                end
-
-                                if (v_cpha == 1'b0 || !seg_w[12]) begin
-                                    v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
-                                end
-                            end
-                            v_state = STATE_RUN;
-                        end else if (seg_w[15:14] == 2'b10) begin
-                            // WAIT_SEG
-                            if (!seg_w[11]) v_data_oe = 4'b0000;
-                            v_tick_cnt = {1'b0, seg_w[6:0]};
-                            v_state    = STATE_RUN;
+                        // GPIO_WR
+                        v_aux_gpio_valid[seg_w[9:7]] = 1'b1;
+                        v_aux_gpio_oe[seg_w[9:7]]    = seg_w[11];
+                        v_aux_gpio_out[seg_w[9:7]]   = seg_w[10];
+                        if (seg_w[6:0] == 7'd0) begin
+                            do_fetch = 1'b1;
+                        end else begin
+                            v_tick_cnt   = {1'b0, seg_w[6:0]};
+                            v_baud_phase = 1'b0;
+                            v_state      = STATE_RUN;
                         end
+                    end
+                end else begin
+                    v_cs_n_out   = seg_w[13];
+                    v_sclk_out   = v_cpol;
+                    v_baud_phase = 1'b0;
+
+                    if (seg_w[15:14] == 2'b00) begin
+                        // CONST_SEG
+                        v_tick_cnt = {1'b0, seg_w[6:0]} + 8'd1;
+                        if (v_cpha == 1'b0 || !seg_w[12]) begin
+                            v_data_oe  = {4{seg_w[11]}};
+                            v_data_out = seg_w[10:7];
+                        end
+                        v_state = STATE_RUN;
+                    end else if (seg_w[15:14] == 2'b01) begin
+                        // DATA_SEG
+                        dir_mode = seg_w[11:10];
+                        lanes    = decode_lanes(seg_w[9:8]);
+                        pin_sel  = seg_w[7];
+                        tx_base  = (dir_mode == 2'b01 && pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
+                        rx_base  = (pin_sel && (lanes < 3'd4)) ? lanes[1:0] : 2'd0;
+
+                        v_tick_cnt         = {1'b0, seg_w[6:0]} + 8'd1;
+                        v_bit_cnt          = 4'd0;
+                        v_rx_sr            = 8'h00;
+                        v_tx_hold_valid    = 1'b0;
+                        v_tx_prefetch_pend = 1'b0;
+
+                        if (dir_mode == 2'b00) begin
+                            for (bit_i = 0; bit_i < 4; bit_i = bit_i + 1) begin
+                                if (bit_i < lanes) v_data_oe[rx_base + bit_i[1:0]] = 1'b0;
+                            end
+                        end else if (dir_mode == 2'b01) begin
+                            for (bit_i = 0; bit_i < 4; bit_i = bit_i + 1) begin
+                                if (bit_i < lanes) v_data_oe[tx_base + bit_i[1:0]] = 1'b1;
+                            end
+                        end else if (dir_mode == 2'b10) begin
+                            if (pin_sel && (lanes < 3'd4)) begin
+                                for (bit_i = 0; bit_i < 4; bit_i = bit_i + 1) begin
+                                    if (bit_i < lanes) v_data_oe[lanes[1:0] + bit_i[1:0]] = 1'b0;
+                                end
+                            end
+                            for (bit_i = 0; bit_i < 4; bit_i = bit_i + 1) begin
+                                if (bit_i < lanes) v_data_oe[bit_i[1:0]] = 1'b1;
+                            end
+                        end else begin
+                            v_data_oe[0]  = 1'b1;
+                            v_data_oe[1]  = 1'b0;
+                            v_data_oe[2]  = 1'b1;
+                            v_data_out[2] = (pin_sel && (v_tick_cnt == 8'd1) && (v_cpha == 1'b0 || !seg_w[12])) ? 1'b1 : 1'b0;
+                        end
+
+                        // Initial TX load via single shared tx_buf read port; schedule prefetch on next cycle
+                        if (dir_mode != 2'b00) begin
+                            old_tx        = v_tx_ptr;
+                            total_bits    = v_tick_cnt * lanes;
+                            tx_rd_addr    = v_tx_ptr;
+                            tx_port_used  = 1'b1;
+                            v_tx_sr       = tx_buf[v_tx_ptr];
+                            v_tx_ptr      = v_tx_ptr + 5'd1;
+                            v_tx_buf_half = v_tx_ptr[4];
+                            if (v_tx_ptr[4] != old_tx[4]) v_tx_half_strobe = 1'b1;
+
+                            if (total_bits > 11'd8) begin
+                                v_tx_prefetch_pend = 1'b1;
+                            end
+
+                            if (v_cpha == 1'b0 || !seg_w[12]) begin
+                                v_data_out = calc_drive_tx_lanes(v_data_out, v_tx_sr, v_shift_msb, lanes, tx_base);
+                            end
+                        end
+                        v_state = STATE_RUN;
+                    end else if (seg_w[15:14] == 2'b10) begin
+                        // WAIT_SEG
+                        if (!seg_w[11]) v_data_oe = 4'b0000;
+                        v_tick_cnt = {1'b0, seg_w[6:0]};
+                        v_state    = STATE_RUN;
                     end
                 end
             end
+        end
+    end
 
-            // Commit all updated automatic variables to hardware registers
-            state           <= v_state;
-            boot_idx        <= v_boot_idx;
-            booted          <= v_booted;
-            cfg_clk         <= v_cfg_clk;
-            cfg_pins        <= v_cfg_pins;
-            cfg_pinmux      <= v_cfg_pinmux;
-            cfg_rsvd        <= v_cfg_rsvd;
-            pin_cs_n        <= v_pin_cs_n;
-            pin_sclk        <= v_pin_sclk;
-            pin_data0       <= v_pin_data0;
-            cpol            <= v_cpol;
-            cpha            <= v_cpha;
-            shift_msb       <= v_shift_msb;
-            cur_pc          <= v_cur_pc;
-            seg_pc          <= v_seg_pc;
-            cur_seg         <= v_cur_seg;
-            tick_cnt        <= v_tick_cnt;
-            bit_cnt         <= v_bit_cnt;
-            tx_sr           <= v_tx_sr;
-            rx_sr           <= v_rx_sr;
-            tx_hold         <= v_tx_hold;
-            tx_hold_valid   <= v_tx_hold_valid;
-            rx_hold         <= v_rx_hold;
-            tx_ptr          <= v_tx_ptr;
-            rx_ptr          <= v_rx_ptr;
-            loop_cnt        <= v_loop_cnt;
-            loop_active     <= v_loop_active;
-            branch_taken    <= v_branch_taken;
-            cur_full_period <= v_cur_full_period;
-            div_int_cnt     <= v_div_int_cnt;
-            div_frac_acc    <= v_div_frac_acc;
-            baud_phase      <= v_baud_phase;
-            sclk_out        <= v_sclk_out;
-            cs_n_out        <= v_cs_n_out;
-            data_oe         <= v_data_oe;
-            data_out        <= v_data_out;
-            aux_gpio_valid  <= v_aux_gpio_valid;
-            aux_gpio_oe     <= v_aux_gpio_oe;
-            aux_gpio_out    <= v_aux_gpio_out;
-            pe_done         <= v_pe_done;
-            tx_buf_half     <= v_tx_buf_half;
-            rx_buf_half     <= v_rx_buf_half;
-            tx_half_strobe  <= v_tx_half_strobe;
-            rx_half_strobe  <= v_rx_half_strobe;
+    // -------------------------------------------------------------------------
+    // Sequential Control & Datapath Registers (With Async Reset)
+    // -------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            state            <= STATE_IDLE;
+            boot_idx         <= 2'd0;
+            booted           <= 1'b0;
+            cfg_clk          <= 16'h0100;
+            cfg_pins         <= 16'h0000;
+            cfg_pinmux       <= 16'h0000;
+            cfg_rsvd         <= 16'h0000;
+            pin_cs_n         <= 3'd1;
+            pin_sclk         <= 3'd0;
+            pin_data0        <= 3'd2;
+            cpol             <= 1'b0;
+            cpha             <= 1'b0;
+            shift_msb        <= 1'b1;
+            cur_pc           <= 5'd0;
+            seg_pc           <= 5'd4;
+            cur_seg          <= 16'h0000;
+            tick_cnt         <= 8'd0;
+            bit_cnt          <= 4'd0;
+            tx_sr            <= 8'h00;
+            rx_sr            <= 8'h00;
+            tx_hold          <= 8'h00;
+            tx_hold_valid    <= 1'b0;
+            tx_prefetch_pend <= 1'b0;
+            rx_hold          <= 8'h00;
+            tx_ptr           <= 5'd0;
+            rx_ptr           <= 5'd0;
+            loop_cnt         <= 4'd0;
+            loop_active      <= 1'b0;
+            branch_taken     <= 1'b0;
+            cur_full_period  <= 9'd2;
+            div_int_cnt      <= 9'd1;
+            div_frac_acc     <= 8'd0;
+            baud_phase       <= 1'b0;
+            sclk_out         <= 1'b0;
+            cs_n_out         <= 1'b1;
+            data_oe          <= 4'b0000;
+            data_out         <= 4'b0000;
+            aux_gpio_valid   <= 8'h00;
+            aux_gpio_oe      <= 8'h00;
+            aux_gpio_out     <= 8'h00;
+            pe_done          <= 1'b0;
+            tx_buf_half      <= 1'b0;
+            rx_buf_half      <= 1'b0;
+            tx_half_strobe   <= 1'b0;
+            rx_half_strobe   <= 1'b0;
+        end else begin
+            state            <= v_state;
+            boot_idx         <= v_boot_idx;
+            booted           <= v_booted;
+            cfg_clk          <= v_cfg_clk;
+            cfg_pins         <= v_cfg_pins;
+            cfg_pinmux       <= v_cfg_pinmux;
+            cfg_rsvd         <= v_cfg_rsvd;
+            pin_cs_n         <= v_pin_cs_n;
+            pin_sclk         <= v_pin_sclk;
+            pin_data0        <= v_pin_data0;
+            cpol             <= v_cpol;
+            cpha             <= v_cpha;
+            shift_msb        <= v_shift_msb;
+            cur_pc           <= v_cur_pc;
+            seg_pc           <= v_seg_pc;
+            cur_seg          <= v_cur_seg;
+            tick_cnt         <= v_tick_cnt;
+            bit_cnt          <= v_bit_cnt;
+            tx_sr            <= v_tx_sr;
+            rx_sr            <= v_rx_sr;
+            tx_hold          <= v_tx_hold;
+            tx_hold_valid    <= v_tx_hold_valid;
+            tx_prefetch_pend <= v_tx_prefetch_pend;
+            rx_hold          <= v_rx_hold;
+            tx_ptr           <= v_tx_ptr;
+            rx_ptr           <= v_rx_ptr;
+            loop_cnt         <= v_loop_cnt;
+            loop_active      <= v_loop_active;
+            branch_taken     <= v_branch_taken;
+            cur_full_period  <= v_cur_full_period;
+            div_int_cnt      <= v_div_int_cnt;
+            div_frac_acc     <= v_div_frac_acc;
+            baud_phase       <= v_baud_phase;
+            sclk_out         <= v_sclk_out;
+            cs_n_out         <= v_cs_n_out;
+            data_oe          <= v_data_oe;
+            data_out         <= v_data_out;
+            aux_gpio_valid   <= v_aux_gpio_valid;
+            aux_gpio_oe      <= v_aux_gpio_oe;
+            aux_gpio_out     <= v_aux_gpio_out;
+            pe_done          <= v_pe_done;
+            tx_buf_half      <= v_tx_buf_half;
+            rx_buf_half      <= v_rx_buf_half;
+            tx_half_strobe   <= v_tx_half_strobe;
+            rx_half_strobe   <= v_rx_half_strobe;
+        end
+    end
+
+    // -------------------------------------------------------------------------
+    // Synchronous 1R1W Memory Arrays (No async reset -> uses compact DFFs, 0 tiehi)
+    // -------------------------------------------------------------------------
+    always_ff @(posedge clk) begin
+        if (host_we) begin
+            if (host_addr[6] == 1'b0) begin
+                // 0x00..0x3F: DESC_RAM (32 x 16-bit words)
+                if (host_addr[0] == 1'b0) begin
+                    desc_ram_lo[host_addr[5:1]] <= host_wdata;
+                end else begin
+                    desc_ram_hi[host_addr[5:1]] <= host_wdata;
+                end
+            end else if (host_addr[5] == 1'b0) begin
+                // 0x40..0x5F: TX_BUF (32 x 8-bit bytes)
+                tx_buf[host_addr[4:0]] <= host_wdata;
+            end
+        end
+
+        if (core_rx_we) begin
+            // 0x60..0x7F: RX_BUF (32 x 8-bit bytes)
+            rx_buf[core_rx_waddr] <= core_rx_wdata;
         end
     end
 
