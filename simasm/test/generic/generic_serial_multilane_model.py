@@ -18,13 +18,18 @@ class GenericSerialMultiLaneModel:
     """
     Can attach to PythonSimBus today, or CocotbBus tomorrow.
     """
-    def __init__(self, bus: PinBus, sr_len: int, mode=1, clk_in=2, data_in=[3,4,5,6], data_out=[7]):
+    def __init__(self, bus: PinBus, sr_len: int, mode=1, clk_in=0, cs_in=1, data_in=[3,4,5,6], data_out=[7]):
         self.bus = bus
         self.sr_len = sr_len # length of output shift register
         self.mode = mode
         self.len_mask = (1<<self.sr_len)-1
+        self.cs = cs_in
+        # Specialization for python simulator. We don't see the initial value
+        # of CS_N, so we set it to 1 in __init__. The RTL sims see CS_N as 1.
+        # The Python sim skips over the initial cycles where CS_N is 1. 
+        self.last_cs = 0 if hasattr(self.bus, "dut") else 1
         self.clk = clk_in
-        self.last_clk = 0
+        self.last_clk = 0 # previous clk value
         self.data_in = data_in
         self.data_out = data_out 
         self.MSB_first = True  # Default to MSB first for shifting out data
@@ -70,10 +75,19 @@ class GenericSerialMultiLaneModel:
         bits_in = []
         """Called on every system clock tick to evaluate pin physics."""
         clk = self.bus.read_pin(self.clk)
+        cs = self.bus.read_pin(self.cs)
 
-        # data_out data has to be set up before the falling edge of clk
-        # Initially clk is low and previous clk is low
-        if self.last_clk == 0 and clk == 0:
+        # Do nothing unless CS enabled
+        if cs == 1:
+            self.last_cs = 1
+            return
+
+        # Use transition of cs 1->0 to set up shift out data for trailing edge
+        # Note the IO bus is initialized to zero before OKPE starts
+        # This may be a problem when connected to some peripherals using
+        # CS_N or other pins as an enable. May revisit this.
+        #if self.last_clk == 0 and clk == 0:
+        if self.last_cs == 1 and cs == 0:
             if self.mode in (2,3):
                 # Set up shift out data
                 bits_out = self._shift_out()
@@ -107,3 +121,4 @@ class GenericSerialMultiLaneModel:
 
 
         self.last_clk = clk
+        self.last_cs = cs

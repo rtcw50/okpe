@@ -55,7 +55,6 @@ start_frame:
 
     await host.trigger_go(reconfig=True)
     await host.run_until_idle(on_cycle_cb=lambda: periph.sample([0,1]))  # Sample SCLK and CS_N pins into pinbuf
-    rtl_rx = await host.host_read_rx_bytes(1)
 
 
     # 3. Automated Assertions
@@ -124,7 +123,6 @@ start_frame:
 
     await host.trigger_go(reconfig=True)
     await host.run_until_idle(on_cycle_cb=lambda: periph.sample([0,1]))  # Sample SCLK and CS_N pins into pinbuf
-    rtl_rx = await host.host_read_rx_bytes(1)
 
 
     # 3. Automated Assertions
@@ -184,7 +182,6 @@ start_frame:
 
     await host.trigger_go(reconfig=True)
     await host.run_until_idle(on_cycle_cb=lambda: periph.sample([0]))  # Sample SCLK and CS_N pins into pinbuf
-    rtl_rx = await host.host_read_rx_bytes(1)
 
 
     # 3. Automated Assertions
@@ -237,7 +234,6 @@ start_frame:
 
     await host.trigger_go(reconfig=True)
     await host.run_until_idle(on_cycle_cb=lambda: periph.sample([0]))  # Sample SCLK and CS_N pins into pinbuf
-    rtl_rx = await host.host_read_rx_bytes(1)
 
 
     # p0 is the SCLK pin of a CONST segment
@@ -345,7 +341,6 @@ start_frame:
 
     await host.trigger_go(reconfig=True)
     cycles = await host.run_until_idle(max_cycles=1_000_000, on_cycle_cb=lambda: periph.sample([0]))  # Sample SCLK and CS_N pins into pinbuf
-    rtl_rx = await host.host_read_rx_bytes(1)
 
 
     # 3. Automated Assertions
@@ -704,7 +699,7 @@ start_frame:
     await host.host_write_tx_bytes([0x55,0xAA,0xEF,0xBE])  # Preload TX FIFO 
 
     # 2. Run the Program 
-    pe_done_cnt = 0
+    pe_busy = True 
     await host.trigger_go(reconfig=True)
     # Wait for the program to start and reach the target loop
     while not host.read_status()["pe_ready"]:
@@ -716,13 +711,16 @@ start_frame:
         if i == 95:
             host.send_abort_now()
             abort_sent = True
-        if int(dut.dut.u_core.pe_done.value) == 1:
-            pe_done_cnt += 1 
+
+    # Verify that even though the loop is infinite, an abort sent sets
+    # pe_busy to 0
+    if host.read_status()["pe_busy"] == 0:
+        pe_busy = False
         
 
     # 4. Host Verification: 
-    dut._log.info(f"pe_done_cnt: {pe_done_cnt}")
-    assert  pe_done_cnt == 48, "Error: pe_done_cnt value is not correct!"
+    dut._log.info(f"pe_busy: {pe_busy}")
+    assert  pe_busy == False, "Error: pe_done_cnt value is not correct!"
     assert  abort_sent, "Error: Abort was not sent!"
     
     dut._log.info(f"\n[TEST PASSED] OKPE Master successfully completed")
@@ -836,8 +834,10 @@ start_frame:
 def get_bit(value, bit_index):
     return (value >> bit_index) & 1
 
-def pad_drive(dut,periph,drive_data,gpio_pin,i):
-    if int(dut.dut.u_core.cs_n_out.value) == 0:
+def pad_drive(bus,periph,drive_data,gpio_pin,i):
+#    if int(dut.dut.u_core.cs_n_out.value) == 0:
+     # CS_N deasserted
+     if bus.read_pin(1) == 0: 
         periph.drive({gpio_pin:get_bit(drive_data, 7-i)})
 
 
@@ -902,7 +902,7 @@ start_frame:
         await FallingEdge(dut.clk)
         status = host.read_status()
         # Drive a bit onto the GPIO pin at SCLK rate, using the seed_value as the data source
-        pad_drive(dut,periph,drive_data,gpio_pin,i)
+        pad_drive(bus,periph,drive_data,gpio_pin,i)
         i = (i + 1) % 8
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
@@ -997,7 +997,8 @@ start_frame:
         # Run another system cycle to drive GPIO at SCLK rate
         await FallingEdge(dut.clk)
 
-        if int(dut.dut.u_core.cs_n_out.value) == 0:
+        if bus.read_pin(1) == 0:
+#        if int(dut.dut.u_core.cs_n_out.value) == 0:
             periph.sample([gpio_pin])  # Sample the GPIO pin at SCLK rate
 
     done =  host.read_status()["pe_done_sticky"]  # Read pe_done_sticky 
@@ -1075,7 +1076,7 @@ start_frame:
         await FallingEdge(dut.clk)
         status = host.read_status()
         # Drive a bit onto the GPIO pin at SCLK rate, using the seed_value as the data source
-        pad_drive(dut,periph,drive_data,periph_drive_pin,i)
+        pad_drive(bus,periph,drive_data,periph_drive_pin,i)
         i = (i + 1) % 8
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
@@ -1164,7 +1165,8 @@ start_frame:
         # RX_SR shifts in 2 bits per TICK, so we need to drive one bit
         # of the data on each of the two pins per cycle. DATA0 get 
         # the least significant bit of the two bits. 
-        if dut.dut.u_core.cs_n_out.value == 0:
+        if bus.read_pin(1) == 0:
+#        if dut.dut.u_core.cs_n_out.value == 0:
             for pin in periph_drive_pins:
                 driven_bit_index = 7 - (i * 2 + periph_drive_pins.index(pin))
                 periph.drive({pin:get_bit(drive_data, driven_bit_index)})
@@ -1270,7 +1272,8 @@ start_frame:
         await FallingEdge(dut.clk)
         status = host.read_status()
 
-        if dut.dut.u_core.cs_n_out.value == 0:
+        if bus.read_pin(2) == 0:
+#        if dut.dut.u_core.cs_n_out.value == 0:
             for pin in periph_drive_pins:
                 driven_bit_index = 7 - (i * 4 + periph_drive_pins.index(pin))
                 periph.drive({pin:get_bit(drive_data, driven_bit_index)})

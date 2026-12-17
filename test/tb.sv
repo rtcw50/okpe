@@ -21,6 +21,7 @@ module tb (
 
     // Resolve physical pad levels from chip driver (uio_oe/uio_out), BFM driver, and pull-ups
     always_comb begin
+        integer p;
         for (int p = 0; p < 8; p++) begin
             if ((uio_oe[p] && !uio_out[p]) || (ext_drive_en[p] && !ext_drive_val[p])) begin
                 // Active low drive (Open-Drain 0 or Push-Pull 0) wins
@@ -51,4 +52,10 @@ module tb (
         .rst_n   (rst_n)
     );
 
+`ifdef GL_TEST 
+initial begin
+    $dumpfile("dump.vcd");
+    $dumpvars(0, tb);
+end
+`endif
 endmodule

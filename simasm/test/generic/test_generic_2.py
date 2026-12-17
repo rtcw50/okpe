@@ -6,6 +6,7 @@ import random
 import asyncio
 
 sys.path.append("..")
+sys.path.append("../..")
 sys.path.append("../../../test")
 
 from okpe_asm import OKPE2Assembler
@@ -165,7 +166,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=TX LANES=1 PIN_SEL=0 TICKS=64
     LOOP 7,start_frame ; 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -174,13 +175,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 1 # periph is receiving data, RX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [2]
     p_tx_pin = [3]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to collect 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -226,7 +228,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=TX LANES=2 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=TX LANES=2 PIN_SEL=0 TICKS=64
     LOOP 3,start_frame ; 1 initial pass + 3 loop passes = 4 passes *  16 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -235,13 +237,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 1 # periph is receiving data, RX mode, on DATA0,1 (pin 2,3)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [2,3]
     p_tx_pin = [4] 
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to collect 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -287,7 +290,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=TX LANES=4 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=TX LANES=4 PIN_SEL=0 TICKS=64
     LOOP 1,start_frame ; 1 initial pass + 1 loop passes = 2 passes *  32 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -296,13 +299,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 1 # periph is receiving data, RX mode, on DATA0,1,2,3 (pin 2,3,4,5)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [2,3,4,5]
     p_tx_pin = [6] 
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to collect 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -350,7 +354,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
     LOOP 7,start_frame ; 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -359,13 +363,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [3]
     p_tx_pin = [2]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to emit 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -409,7 +414,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=RX LANES=2 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=RX LANES=2 PIN_SEL=0 TICKS=64
     LOOP 3,start_frame ; 1 initial pass + 3 loop passes = 4 passes *  16 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -418,13 +423,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [4]
     p_tx_pin = [2,3]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to emit 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -468,7 +474,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=RX LANES=4 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=RX LANES=4 PIN_SEL=0 TICKS=64
     LOOP 1,start_frame ; 1 initial pass + 1 loop passes = 2 passes *  32 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -477,13 +483,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [6]
     p_tx_pin = [2,3,4,5]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to emit 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -529,7 +536,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=TX LANES=1 PIN_SEL=0 TICKS=64
     LOOP 7,start_frame RST_TX ; 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -538,13 +545,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 1 # periph is receiving data, RX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [2]
     p_tx_pin = [3]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to collect 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)
@@ -598,7 +606,7 @@ ENDDEF
 BOOT_CONFIG
 
 start_frame:
-    DATA CLK=1 CS=1 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
+    DATA CLK=1 CS=0 MODE=RX LANES=1 PIN_SEL=0 TICKS=64
     LOOP 7,start_frame RST_RX; reset rx_ptr on loop, 1 initial pass + 7 loop passes = 8 passes *  8 bytes = 64 bytes 
     DONE NOTIFY
     """
@@ -607,13 +615,14 @@ start_frame:
     pe,asm = asm_and_load(prog)
     p_mode = 2 # periph is sending data, TX mode, on DATA0 (pin 2)
     p_clk_pin = 0
+    p_cs_pin = 1
     p_rx_pin = [3]
     p_tx_pin = [2]
 
     # Attach Bus and Peripheral Model
     bus = PythonSimBus(pe)
     # Large input shift register to emit 64 byte stream
-    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_rx_pin,p_tx_pin)
+    periph = GenericSerialMultiLaneModel(bus,512,p_mode,p_clk_pin,p_cs_pin,p_rx_pin,p_tx_pin)
 
 
     sim = Simulator(pe, periph)

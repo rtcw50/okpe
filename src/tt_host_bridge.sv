@@ -114,6 +114,8 @@ module tt_host_bridge (
                                     tx_half_sticky <= 1'b0;
                                     rx_half_sticky <= 1'b0;
                                 end
+                                4'b1000: host_addr[4] <= 1'b0;  // lower half, offset 0..15
+                                4'b1001: host_addr[4] <= 1'b1;  // upper half, offset 16..31                               
                                 default: ;
                             endcase
                         end

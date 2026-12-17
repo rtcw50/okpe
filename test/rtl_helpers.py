@@ -1,10 +1,11 @@
 # test/rtl/rtl_helpers.py
 import os
 import sys
+import random
 from typing import List, Union
 
 import cocotb
-from cocotb.clock import Clock
+from cocotb.clock import Clock, Timer
 from cocotb.triggers import ClockCycles, FallingEdge, Trigger
 
 # Add paths to the peripheral models
@@ -17,6 +18,67 @@ for sub in ["simasm", "simasm/test", "simasm/test/generic", "simasm/test/spi", "
 from okpe_sim import OKPE2Simulator
 from okpe_asm import OKPE2Assembler
 from test_framework import CocotbBus
+
+# A proxy controller mimicing a controller MCU
+class Controller:
+    def __init__(self,  dut, host):
+        self.host = host
+        self.dut = dut
+        self.done = False
+        self.cyc = 1
+        self.HOST_POLL_NS = 2_000
+
+        # Controller transmit and receive buffers
+        random.seed(17)
+        self.src_buffer = list(random.randbytes(64))
+        self.src_ptr = 32  # First 32 bytes preloaded below
+        self.rec_buffer = [0] * 64
+        self.rec_ptr = 0
+
+    async def controller_task(self):
+        await self.host.write_tx_bytes(self.src_buffer[:32], offset=0)
+
+        # Start OKPE
+        await self.host.trigger_go(reconfig=True)
+        max_cycles = 10000
+
+        while not self.host.read_status()["pe_ready"]:
+            await FallingEdge(self.host.dut.clk)
+
+        while not self.done:
+            # Imitate a polling loop
+            await Timer(self.HOST_POLL_NS, unit="ns")
+            status = self.host.read_status()
+            
+
+            tx_pending = status["tx_half_sticky"]
+            rx_pending = status["rx_half_sticky"]
+            done_pending = status["pe_done_sticky"] or (self.cyc > 10 and status["pe_busy"] == 0)
+
+            if tx_pending or rx_pending:
+                tx_half = status["tx_buf_half"]
+                rx_half = status["rx_buf_half"]
+
+
+            if tx_pending and self.src_ptr < len(self.src_buffer):
+                chunk = self.src_buffer[self.src_ptr : self.src_ptr + 16]
+                message = f"Lower Half TX_BUF[0..15]" if tx_half else f"Upper Half TX_BUF[16..31]"
+                self.dut._log.info(f"Host refilling {message} with src[{self.src_ptr}:{self.src_ptr+16}]")
+                await self.host.write_tx_bytes(chunk, offset=0 if tx_half else 16)
+                status = self.host.read_status()
+                self.dut._log.info(f"After Host refilling tx_half_sticky is {status["tx_half_sticky"]}")
+                self.src_ptr += 16
+
+            if rx_pending and self.rec_ptr < len(self.rec_buffer):
+                message = f"Lower Half RX_BUF[0..15]" if rx_half else f"Upper Half RX_BUF[16..31]"
+                self.dut._log.info(f"Host flushing {message} with src[{self.rec_ptr}:{self.rec_ptr+16}]")
+                self.rec_buffer[self.rec_ptr : self.rec_ptr + 16] = await self.host.read_rx_bytes(16, offset=0 if rx_half else 16)
+                self.rec_ptr += 16
+
+            self.cyc += 1
+
+            if done_pending:
+                self.done = True
 
 
 class TTHostBridgeDriver:
@@ -49,13 +111,16 @@ class TTHostBridgeDriver:
         self.dut.ui_in.value = ui_val
         await ClockCycles(self.dut.clk, 4)
 
-    async def set_base_addr(self, base_cmd: int, fine_offset: int = 0):
+    async def set_base_addr(self, base_cmd: int, offset: int = 0):
         """
         base_cmd: 0=0x00 (DESC_RAM), 1=0x20 (DESC_RAM2), 2=0x40 (TX_BUF), 3=0x60 (RX_BUF)
         """
         await self._strobe(mode=0b00, payload=(base_cmd & 0x3))
-        if fine_offset:
-            await self._strobe(mode=0b00, payload=(0x10 | (fine_offset & 0xF)))
+        if offset & 0x10:
+            await self._strobe(mode=0b00, payload=0x09)  # 0_1001: host_addr[4] = 1
+        if offset & 0x0F:
+            await self._strobe(mode=0b00, payload=(0x10 | (offset & 0xF)))
+
 
     async def write_byte_autoinc(self, byte_val: int):
         hi_nib = (byte_val >> 4) & 0xF
@@ -74,13 +139,13 @@ class TTHostBridgeDriver:
 
     async def host_write_tx_bytes(self, data: Union[bytes, bytearray, List[int]], offset: int = 0):
         """Writes bytes into TX_BUF (0x40..0x5F)."""
-        await self.set_base_addr(2, fine_offset=(offset & 0xF))
+        await self.set_base_addr(2, offset=(offset & 0x1F))
         for b in data:
             await self.write_byte_autoinc(b & 0xFF)
 
     async def host_read_rx_bytes(self, length: int, offset: int = 0) -> List[int]:
         """Reads bytes from RX_BUF (0x60..0x7F) across uo_out[7:0]."""
-        await self.set_base_addr(3, fine_offset=(offset & 0xF))
+        await self.set_base_addr(3, offset=(offset & 0x1F))
         # Put bridge output mux into RAM readback mode (mode=11, payload[0]=1) without toggling strobe
         ui_val = (0b11 << 6) | (self.stb_state << 5) | 0x01
         self.dut.ui_in.value = ui_val
@@ -97,6 +162,33 @@ class TTHostBridgeDriver:
         await ClockCycles(self.dut.clk, 3)
         return result
 
+    def is_rtl(self) -> bool:
+        return hasattr(self.dut.dut, "u_core")
+ 
+    # Don't allow backdoor read/writes as we are trying to keep
+    # the RTL and gate-level tests identical by using the tt_bridge command
+    # set
+    async def write_tx_bytes(self, data, offset: int = 0):
+        if False: # was: self.is_rtl():
+            self.backdoor_write_tx_bytes(data, offset)
+        else:
+            await self.bridge_write_tx_bytes(data, offset)
+ 
+    async def read_rx_bytes(self, length: int, offset: int = 0) -> List[int]:
+        if False:  #was self.is_rtl():
+            return self.backdoor_read_rx_bytes(length, offset)
+        return await self.bridge_read_rx_bytes(length, offset)
+
+    # Read/Write buffers through the bridge
+    async def bridge_write_tx_bytes(self, data: Union[bytes, bytearray, List[int]], offset: int = 0):
+        """Front-door TX_BUF write through tt_host_bridge (async, consumes clk cycles)."""
+        await self.host_write_tx_bytes(data, offset=offset)
+ 
+    async def bridge_read_rx_bytes(self, length: int, offset: int = 0) -> List[int]:
+        """Front-door RX_BUF read through tt_host_bridge (async, consumes clk cycles)."""
+        return await self.host_read_rx_bytes(length, offset=offset)      
+
+    # Direct TX/RX buffer access via the high-level RTL, can't be used for gate-level access
     def backdoor_write_tx_bytes(self, data: Union[bytes, bytearray, List[int]], offset: int = 0):
         """Zero-cycle backdoor TX_BUF refill (matches okpe_sim.py at high baud rates)."""
         for i, b in enumerate(data):

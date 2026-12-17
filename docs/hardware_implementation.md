@@ -23,10 +23,11 @@ This means that data and control to and from OKPE must pass through the tiny tap
     
         * Every time the RP2040 flips ui_in[5] (0 -> 1 or 1 -> 0) while holding ui_in[7:6] and ui_in[4:0] stable, tt_host_bridge executes one atomic action on a single clk cycle and echoes stb_sync[1] back on uo_out[7] (HOST_ACK).
         * If the RP2040 is running at a slower clock or manually stepping clk, it doesn't even have to wait—flipping HOST_STB once per transaction guarantees exactly one operation per toggle (no double-increments!).
+        * Note how the MSB of OKPE's memories (HOST_ADDR[4]) is determined by commands 0_1000 (lower half) and 0_1001 (upper half)
 
 | ui_in[7:6] (MODE) | Name | Strobe Action (on ui_in[5] toggle edge) | Combinational / Payload (ui_in[4:0]) |
 |---|---|---|---|
-| `00` | `CMD_CTRL` | Executes command encoded in `ui_in[4:0]`:<br>• `0_00xx`: Set `HOST_ADDR = {ui_in[1:0], 5'b00000}` (`0x00` DESC, `0x20` DESC2, `0x40` TX_BUF, `0x60` RX_BUF)<br>• `0_0100`: Pulse `pe_start` (1 cycle)<br>• `0_0101`: Pulse `pe_abort` (1 cycle)<br>• `0_0110`: Pulse `pe_boot` / reload preamble (`0x00..0x03`)<br>• `0_0111`: Clear sticky flags (`pe_done_sticky`, `tx_half_sticky`, `rx_half_sticky`)<br>• `1_aaaa`: Set `HOST_ADDR[3:0] = aaaa` (fine offset within current 16/32B block) | `ui_in[4:0]` = Command / Offset |
+| `00` | `CMD_CTRL` | Executes command encoded in `ui_in[4:0]`: <br>• `0_00xx`: Set `HOST_ADDR = {ui_in[1:0], 5'b00000}` (`0x00` DESC, `0x20` DESC2, `0x40` TX_BUF, `0x60` RX_BUF)<br> • `0_0100`: Pulse `pe_start` (1 cycle)<br>• `0_0101`: Pulse `pe_abort` (1 cycle)<br>• `0_0110`: Pulse `pe_boot` / reload preamble (`0x00..0x03`)<br>• `0_0111`: Clear sticky flags (`pe_done_sticky`, `tx_half_sticky`, `rx_half_sticky`)<br> • `0_1000`: Set `HOST_ADDR[4] = 0` (selects lower half of memory)<br>• `0_1001`: Set `HOST_ADDR[4] = 1` (selects upper half of memory)<br>• `1_aaaa`: Set `HOST_ADDR[3:0] = aaaa` (fine offset within current 16/32B block) | `ui_in[4:0]` = Command / Offset |
 | `01` | `WR_HI_NIB` | `HI_NIB[3:0] <= ui_in[3:0]` (latches upper nibble `[7:4]`) | `ui_in[3:0]` = Data `[7:4]` |
 | `10` | `WR_LO_COMMIT` | Writes `{HI_NIB[3:0], ui_in[3:0]}` to `RAM[HOST_ADDR]` and auto-increments `HOST_ADDR <= HOST_ADDR + 7'd1` | `ui_in[3:0]` = Data `[3:0]` |
 | `11` | `RD_MUX` | When `ui_in[0] == 1`: auto-increments `HOST_ADDR <= HOST_ADDR + 7'd1` (after RP2040 samples `uo_out[7:0]`) | `ui_in[0]` = `uo_out` output mux select (`0` = Status CSR, `1` = `RAM[HOST_ADDR]`) |
