@@ -76,7 +76,8 @@ start_frame:
         status = host.read_status()
         jtag.sample()
         # Capture a short history of TMS
-        tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        #tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        tms_history.append(bus.read_pin(4))
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
             break
@@ -174,7 +175,8 @@ start_frame:
         status = host.read_status()
         jtag.sample()
         # Capture a short history of TMS
-        tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        #tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        tms_history.append(bus.read_pin(4))
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
             break
@@ -266,7 +268,8 @@ start_frame:
         status = host.read_status()
         jtag.sample()
         # Capture a short history of TMS
-        tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        #tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        tms_history.append(bus.read_pin(4))
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
             break
@@ -348,7 +351,8 @@ start_frame:
         status = host.read_status()
         jtag.sample()
         # Capture a short history of TMS
-        tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        #tms_history.append(dut.dut.u_core.gpio_in[4].value)
+        tms_history.append(bus.read_pin(4))
 
         if status["pe_done_sticky"] or (cyc > 10 and status["pe_busy"] == 0):
             break
