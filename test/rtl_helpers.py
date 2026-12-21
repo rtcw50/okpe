@@ -66,7 +66,6 @@ class Controller:
                 self.dut._log.info(f"Host refilling {message} with src[{self.src_ptr}:{self.src_ptr+16}]")
                 await self.host.write_tx_bytes(chunk, offset=0 if tx_half else 16)
                 status = self.host.read_status()
-                self.dut._log.info(f"After Host refilling tx_half_sticky is {status["tx_half_sticky"]}")
                 self.src_ptr += 16
 
             if rx_pending and self.rec_ptr < len(self.rec_buffer):
