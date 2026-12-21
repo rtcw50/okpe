@@ -9,6 +9,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install verilator 5.036
+        uses: veryl-lang/setup-verilator@v2
+        with:
+          version: 5.036 # Or omit 'version' to pull the latest release
+
       - name: Install iverilog
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y iverilog
