@@ -4,7 +4,7 @@ TOPLEVEL_LANG ?= verilog
 PWD := $(shell pwd)
 SRC_DIR := $(PWD)/../src
 RUNS_DIR := $(PWD)/../runs/wokwi/final/nl
-IHP_VERILOG_DIR := /home/jrusso/ttsetup/pdk/ciel/ihp-sg13/versions/e73adb4045731ddec21634146d536380057f6a26/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
+IHP_VERILOG_DIR := $(PDK_ROOT)/ihp-sg13/versions/$(PDK_VERSION)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
 
 ifeq ($(GATES),yes)
  
