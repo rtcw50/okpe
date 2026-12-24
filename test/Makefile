@@ -31,7 +31,7 @@ endif
     COMPILE_ARGS    += -DGL_TEST -DFUNCTIONAL -DUNIT_DELAY="\#1"
     VERILOG_SOURCES += $(IHP_VERILOG_DIR)/sg13cmos5l_udp.v
     VERILOG_SOURCES += $(IHP_VERILOG_DIR)/sg13cmos5l_stdcell.v
-    VERILOG_SOURCES += $(RUNS_DIR)/tt_um_rtcw50_okpe.nl.v
+    VERILOG_SOURCES += $(GATE_LEVEL_NETLIST)
 else
     VERILOG_SOURCES += $(SRC_DIR)/okpe_core.sv
     VERILOG_SOURCES += $(SRC_DIR)/tt_host_bridge.sv
