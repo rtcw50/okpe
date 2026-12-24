@@ -4,6 +4,9 @@ TOPLEVEL_LANG ?= verilog
 PWD := $(shell pwd)
 SRC_DIR := $(PWD)/../src
 RUNS_DIR := $(PWD)/../runs/wokwi/final/nl
+GATE_LEVEL_NETLIST ?= $(if $(wildcard $(PWD)/gate_level_netlist.v),\
+    $(PWD)/gate_level_netlist.v,\
+    $(RUNS_DIR)/tt_um_rtcw50_okpe.nl.v)
 IHP_VERILOG_DIR := $(PDK_ROOT)/ciel/ihp-sg13/versions/$(PDK_VERSION)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
 
 $(info PDK_ROOT is $(PDK_ROOT))
@@ -22,7 +25,9 @@ endif
 endif
 
 ifeq ($(GATES),yes)
- 
+ifeq ($(wildcard $(GATE_LEVEL_NETLIST)),)
+    $(error Gate-level netlist not found: $(GATE_LEVEL_NETLIST))
+endif
     COMPILE_ARGS    += -DGL_TEST -DFUNCTIONAL -DUNIT_DELAY="\#1"
     VERILOG_SOURCES += $(IHP_VERILOG_DIR)/sg13cmos5l_udp.v
     VERILOG_SOURCES += $(IHP_VERILOG_DIR)/sg13cmos5l_stdcell.v
