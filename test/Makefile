@@ -6,6 +6,21 @@ SRC_DIR := $(PWD)/../src
 RUNS_DIR := $(PWD)/../runs/wokwi/final/nl
 IHP_VERILOG_DIR := $(PDK_ROOT)/ihp-sg13/versions/$(PDK_VERSION)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
 
+$(info PDK_ROOT is $(PDK_ROOT))
+IHP_VERILOG_FILES := $(addprefix $(IHP_VERILOG_DIR)/,sg13cmos5l_udp.v sg13cmos5l_stdcell.v)
+IHP_MISSING_VERILOG_FILES := $(filter-out $(wildcard $(IHP_VERILOG_FILES)),$(IHP_VERILOG_FILES))
+ifneq ($(strip $(IHP_MISSING_VERILOG_FILES)),)
+$(info Missing expected IHP Verilog files: $(IHP_MISSING_VERILOG_FILES))
+$(info Searching /home/runner/pdk for the missing IHP Verilog files...)
+IHP_FOUND_VERILOG_FILES := $(shell find /home/runner/pdk -type f \( -name sg13cmos5l_udp.v -o -name sg13cmos5l_stdcell.v \) -print 2>/dev/null)
+ifeq ($(strip $(IHP_FOUND_VERILOG_FILES)),)
+$(info No matching IHP Verilog files found under /home/runner/pdk.)
+else
+$(info Found matching IHP Verilog files under /home/runner/pdk:)
+$(foreach file,$(IHP_FOUND_VERILOG_FILES),$(info   $(file)))
+endif
+endif
+
 ifeq ($(GATES),yes)
  
     COMPILE_ARGS    += -DGL_TEST -DFUNCTIONAL -DUNIT_DELAY="\#1"
