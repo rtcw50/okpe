@@ -4,7 +4,7 @@ TOPLEVEL_LANG ?= verilog
 PWD := $(shell pwd)
 SRC_DIR := $(PWD)/../src
 RUNS_DIR := $(PWD)/../runs/wokwi/final/nl
-IHP_VERILOG_DIR := $(PDK_ROOT)/ihp-sg13/versions/$(PDK_VERSION)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
+IHP_VERILOG_DIR := $(PDK_ROOT)/ciel/ihp-sg13/versions/$(PDK_VERSION)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/verilog
 
 $(info PDK_ROOT is $(PDK_ROOT))
 IHP_VERILOG_FILES := $(addprefix $(IHP_VERILOG_DIR)/,sg13cmos5l_udp.v sg13cmos5l_stdcell.v)
