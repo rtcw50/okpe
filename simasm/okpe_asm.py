@@ -267,6 +267,17 @@ class OKPE2Assembler:
         if in_macro is not None:
             raise AsmError(macro_start_line, f"Unclosed DEFINE '{in_macro}' (missing ENDDEF)", "")
 
+    def get_cfg_pins_listing(self, word: int) -> str:
+        pinmode_str = "CFG_PINS "
+        pinmode_map = {0b00: "IN", 0b01 : "OUT", 0b01: "IO", 0b10: "OD", 0b11: "RSVD"}
+        for i in range(8):
+            val = word & 0b11
+            pinmode = f"P{i}={pinmode_map[val]}"
+            pinmode_str += pinmode + " "
+            word = word >> 2
+        return pinmode_str
+
+
     # -------------------------------------------------------------------------
     # Pass 2: Encode 16-bit words
     # -------------------------------------------------------------------------
@@ -310,7 +321,9 @@ class OKPE2Assembler:
                     m_val = default_mode
                 word |= (m_val << (pin * 2))
                 self.cfg_pins_val = word  # Store the CFG_PINS value for reference
-            return word, f"CFG_PINS 0x{word:04X}"
+            cfg_pins_listing = self.get_cfg_pins_listing(word)
+            return word, cfg_pins_listing 
+            #return word, f"CFG_PINS 0x{word:04X}"
 
         if mnemonic == "CFG_PINMUX":
             kv = self.parse_kv_args(args, line_num, orig_line)
