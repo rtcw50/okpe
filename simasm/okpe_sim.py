@@ -434,7 +434,7 @@ class OKPESimulator:
 
         # Type 11: CTRL_SEG
         if seg_type == 0b11:
-            logging.info(f" {self.cur_pc:#04X}: CTRL_SEG (0x{seg_word:04X})")
+            logging.debug(f" {self.cur_pc:#04X}: CTRL_SEG (0x{seg_word:04X})")
             ctrl_op = (seg_word >> 12) & 0b11
 
             if ctrl_op in (0b00, 0b01, 0b10):
@@ -504,7 +504,7 @@ class OKPESimulator:
         self.baud_phase = 0
 
         if seg_type == 0b00:  # CONST_SEG
-            logging.info(f" {self.cur_pc:#04X}: CONST_SEG (0x{seg_word:04X})")
+            logging.debug(f" {self.cur_pc:#04X}: CONST_SEG (0x{seg_word:04X})")
             oe = (seg_word >> 11) & 1
             pin_val = (seg_word >> 7) & 0xF
             self.tick_cnt = (seg_word & 0x7F) + 1
@@ -515,7 +515,7 @@ class OKPESimulator:
             self.state = self.STATE_RUN
 
         elif seg_type == 0b01:  # DATA_SEG
-            logging.info(f" {self.cur_pc:#04X}: DATA_SEG (0x{seg_word:04X})")
+            logging.debug(f" {self.cur_pc:#04X}: DATA_SEG (0x{seg_word:04X})")
             dir_mode = (seg_word >> 10) & 0b11
             lanes_enc = (seg_word >> 8) & 0b11
             lanes = {0: 1, 1: 2, 2: 4}.get(lanes_enc, 1)
@@ -561,7 +561,7 @@ class OKPESimulator:
             self.state = self.STATE_RUN
 
         elif seg_type == 0b10:  # WAIT_SEG
-            logging.info(f" {self.cur_pc:#04X}: WAIT_SEG (0x{seg_word:04X})")
+            logging.debug(f" {self.cur_pc:#04X}: WAIT_SEG (0x{seg_word:04X})")
             oe = (seg_word >> 11) & 1
             if not oe:
                 self.data_oe = [0, 0, 0, 0]
@@ -733,11 +733,11 @@ class OKPESimulator:
         self.rx_half_strobe = 0
 
         if self.pe_abort:
-            logging.info(f"{self.cycle}: pe_abort asserted, returning to STATE_IDLE")
+            logging.debug(f"{self.cycle}: pe_abort asserted, returning to STATE_IDLE")
             self.trigger_abort()
 
         if self.state == self.STATE_BOOT:
-            logging.info(f"{self.cycle}: STATE_BOOT (word {self.boot_idx})")
+            logging.debug(f"{self.cycle}: STATE_BOOT (word {self.boot_idx})")
             word = self.read_ram_word16(self.boot_idx)
             self.decode_preamble_word(self.boot_idx, word)
             self.boot_idx += 1
@@ -745,12 +745,12 @@ class OKPESimulator:
                 self.state = self.STATE_FETCH
 
         elif self.state == self.STATE_FETCH:
-            logging.info(f"{self.cycle}: STATE_FETCH")
+            logging.debug(f"{self.cycle}: STATE_FETCH")
             self._load_next_half_period(0)  # Reset baud divider for next segment
             self.fetch_and_start_next()
 
         elif self.state == self.STATE_RUN:
-            logging.info(f"{self.cycle}: STATE_RUN")
+            logging.debug(f"{self.cycle}: STATE_RUN")
             # If in WAIT_SEG, check pin condition on every system clock cycle
             # so asynchronous edges (like UART Start bits) phase-align the baud divider!
             if ((self.cur_seg >> 14) & 0b11) == 0b10:
@@ -927,6 +927,7 @@ def setup_logging(log_target: Optional[str]) -> None:
 
     log_format = "[%(levelname)s] %(message)s"
 
+    # Use logging.DEBUG for logging debug messages.
     if log_target == "stdout":
         logging.basicConfig(
             level=logging.INFO,

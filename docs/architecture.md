@@ -666,7 +666,7 @@ CTRL_OP = DONE(00),JMP_AL(01),JMP_CNT(10)
 | 11 (2b) |	2b	| 1b | 1b | 1b| 4b	|5b  |
 
 
-   * DONE [RST_TX] [RST_RX] → CTRL_OP=00
+   * DONE [NOTIFY] [RST_TX] [RST_RX] → CTRL_OP=00
       * Halts PE operation and asserts pe_done signal for 1 system cycle
       if NOTIFY is true (1). pe_done is not asserted if NOTIFY
       is false (0)

@@ -490,18 +490,23 @@ class OKPEAssembler:
 
         # 5. CTRL_SEG (SEG_TYPE = 11): DONE  (CTRL_OP = 00)
         if mnemonic == "DONE":
+            echo_flags = ""
             flags = {a.upper() for a in args}
             unknown = flags - {"NOTIFY", "RST_TX", "RST_RX"}
             if unknown:
                 raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
             notify = 1 if "NOTIFY" in flags else 0  
+            echo_flags += "NOTIFY" if notify == 1 else ""
             rst_tx = 1 if "RST_TX" in flags else 0
+            echo_flags += " RST_TX" if rst_tx == 1 else ""
             rst_rx = 1 if "RST_RX" in flags else 0
+            echo_flags += " RST_RX" if rst_rx == 1 else ""
             word = (0b11 << 14) | (0b00 << 12) | (notify << 11) | (rst_tx << 10) | (rst_rx << 9)
-            return word, f"DONE NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"DONE {echo_flags}"
 
         # 6. CTRL_SEG (SEG_TYPE = 11): JMP_AL (CTRL_OP = 01)
         if mnemonic == "GOTO" or mnemonic == "JMP_AL":
+            echo_flags = ""
             if not args:
                 raise AsmError(line_num, f"{mnemonic} requires <target_addr_or_label>", orig_line)
             target_addr = self.resolve_target(args[0].upper(), line_num, orig_line)
@@ -510,8 +515,11 @@ class OKPEAssembler:
             if unknown:
                 raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
             notify = 1 if "NOTIFY" in flags else 0
+            echo_flags += "NOTIFY" if notify == 1 else ""
             rst_tx = 1 if "RST_TX" in flags else 0
+            echo_flags += " RST_TX" if rst_tx == 1 else ""
             rst_rx = 1 if "RST_RX" in flags else 0
+            echo_flags += " RST_RX" if rst_rx == 1 else ""
             word = (
                 (0b11 << 14)
                 | (0b01 << 12)
@@ -520,10 +528,11 @@ class OKPEAssembler:
                 | (rst_rx << 9)
                 | (target_addr & 0x1F)
             )
-            return word, f"{mnemonic} TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"{mnemonic} TARGET=0x{target_addr:02X} {echo_flags}"
 
         # 7. CTRL_SEG (SEG_TYPE = 11): JMP_CNT (CTRL_OP = 10)
         if mnemonic == "LOOP" or mnemonic == "JMP_CNT":
+            echo_flags = ""
             if len(args) < 2:
                 raise AsmError(line_num, f"{mnemonic} requires <count>, <target_addr_or_label>", orig_line)
             count = self.parse_int(args[0], line_num, orig_line, 1, 16)
@@ -533,8 +542,11 @@ class OKPEAssembler:
             if unknown:
                 raise AsmError(line_num, f"Unknown flag(s) in {mnemonic}: {sorted(unknown)}", orig_line)
             notify = 1 if "NOTIFY" in flags else 0
+            echo_flags += "NOTIFY" if notify == 1 else ""
             rst_tx = 1 if "RST_TX" in flags else 0
+            echo_flags += " RST_TX" if rst_tx == 1 else ""
             rst_rx = 1 if "RST_RX" in flags else 0
+            echo_flags += " RST_RX" if rst_rx == 1 else ""
             word = (
                 (0b11 << 14)
                 | (0b10 << 12)
@@ -544,7 +556,7 @@ class OKPEAssembler:
                 | ((count - 1) << 5)
                 | (target_addr & 0x1F)
             )
-            return word, f"{mnemonic} COUNT={count} TARGET=0x{target_addr:02X} NOTIFY={notify} RST_TX={rst_tx} RST_RX={rst_rx}"
+            return word, f"{mnemonic} COUNT={count} TARGET=0x{target_addr:02X} {echo_flags}"
 
         # 8. CTRL_SEG (SEG_TYPE = 11): GPIO_WR (CTRL_OP = 11)
         if mnemonic == "GPIO_WR":
