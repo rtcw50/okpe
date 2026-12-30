@@ -3,8 +3,8 @@ import sys
 
 sys.path.append("..")
 from rtl_helpers import *
-from okpe_asm import OKPE2Assembler
-from okpe_sim import OKPE2Simulator
+from okpe_asm import OKPEAssembler
+from okpe_sim import OKPESimulator
 from test_framework import CocotbBus 
 from jtag_full_model import JTAGFullModel
 
@@ -78,7 +78,7 @@ start_frame:
     await host.reset()
 
     # Assemble and load
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
     await host.load_int_list(ram_image)
 

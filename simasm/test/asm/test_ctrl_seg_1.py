@@ -4,7 +4,7 @@ import pytest
 
 sys.path.append("../..")
 
-from okpe_asm import OKPE2Assembler
+from okpe_asm import OKPEAssembler
 from okpe_dasm import OKPEDisassembler
 
 @pytest.mark.parametrize( "operation", ["DONE"] )
@@ -27,7 +27,7 @@ start_frame:
     {operation} {notify} {rst_tx} {rst_rx}
     """
 
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     dasm = OKPEDisassembler()
     ram_image1 = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image1)
@@ -59,7 +59,7 @@ start_frame:
     {operation} start_frame {notify} {rst_tx} {rst_rx} 
     DONE
     """
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     dasm = OKPEDisassembler()
     ram_image1 = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image1)
@@ -91,7 +91,7 @@ start_frame:
     {operation} {count},start_frame {notify} {rst_tx} {rst_rx} 
     DONE
     """
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     dasm = OKPEDisassembler()
     ram_image1 = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image1)
@@ -119,7 +119,7 @@ start_frame:
     LOOP {count},start_frame 
     DONE
     """
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     return_val = 0
     try: 
         ram_image1 = asm.assemble(prog)
@@ -162,7 +162,7 @@ start_frame:
     {operation} PIN={pin} VAL={val} OE={oe} TICKS={ticks} 
     DONE
     """
-    asm = OKPE2Assembler(show=False)
+    asm = OKPEAssembler(show=False)
     dasm = OKPEDisassembler()
     ram_image1 = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image1)
@@ -198,7 +198,7 @@ start_frame:
     """
 
 
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     return_val = 0
     try: 
         ram_image1 = asm.assemble(prog)

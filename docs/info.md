@@ -45,13 +45,17 @@ docs folder.
 The OKPE project contains both a python-based simulator and a SystemVerilog RTL representation.
 The project also contains a python assembler and disassembler.
 
-To test the assembler, disassembler, and python simulator (okpe_sim.py), cd to simasm/test and
-and type "pytest". This will run the simulator, assembler, and disassembler tests. The tests
+To test the assembler, disassembler, and python simulator (okpe_sim.py), cd to okpe/simasm/test and
+and type "./run.sh". This will run the simulator, assembler, and disassembler tests. The tests
 contain python models of various serial protocol device including jtag, i2c, spi, and uart.
-A generic serial model is also present.
+A generic serial model is also present. "./clean.sh" will clean up generated .vcd files.
 
-To test the RTL, cd to test and type "make". These are cocotb based test that use the same
-python-based serial protocol models used by the python simulator.  
+To test the RTL, cd to okpe/test and type "make". These are cocotb based test that use the same
+python-based serial protocol models used by the python simulator.  The tests
+require the Icarus iverilog simulator. The tests can also be run on the RTL with
+"SIM=verilator make" which is slightly faster.
+
+Gate-level tests run with "make -B GATES=yes".
 
 
 ## External hardware

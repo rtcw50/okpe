@@ -9,8 +9,8 @@ sys.path.append("../..")
 # test_framework
 sys.path.append("../../../test")
 
-from okpe_asm import OKPE2Assembler
-from okpe_sim import OKPE2Simulator
+from okpe_asm import OKPEAssembler
+from okpe_sim import OKPESimulator
 from test_framework import PythonSimBus, PinBus
 from generic_peripheral_model import GenericPeripheralModel
 from generic_serial_model import GenericSerialModel
@@ -31,13 +31,13 @@ def reverse_8bits(value: int) -> int:
     return reversed_value
 
 def asm_and_load(prog: str):
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
-    pe = OKPE2Simulator()
+    pe = OKPESimulator()
     pe.load_int_list(ram_image)
     return pe,asm
 
-def wait_ready(pe: OKPE2Simulator, max_cycles: int = 500):
+def wait_ready(pe: OKPESimulator, max_cycles: int = 500):
     start_cyc = pe.cycle
     while not pe.pe_ready and (pe.cycle - start_cyc) < max_cycles:
         pe.step_cycle()
@@ -73,9 +73,9 @@ start_frame:
     """
 
     # Assemble and load
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(basic_prog)
-    pe = OKPE2Simulator()
+    pe = OKPESimulator()
     pe.load_int_list(ram_image)
 
     # Attach Bus and Peripheral Model
@@ -152,9 +152,9 @@ start_frame:
     """
 
     # Assemble and load
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(basic_prog)
-    pe = OKPE2Simulator()
+    pe = OKPESimulator()
     pe.load_int_list(ram_image)
 
     # Attach Bus and Peripheral Model

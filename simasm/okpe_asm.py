@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-okpe_asm.py - Assembler for the OKPE2 Segment Descriptor Engine.
+okpe_asm.py - Assembler for the OKPE Segment Descriptor Engine.
 
 Supports:
   - User-defined macros via:
@@ -33,14 +33,24 @@ class MacroInfo:
     statements: List[Tuple[int, str, str]] = field(default_factory=list)
     count: int = 0
 
-class OKPE2Assembler:
+class OKPEAssembler:
     MAX_WORDS = 32  # Words 0x00..0x1F (4 Preamble words + 28 Segment Descriptors)
 
     RESERVED_KEYWORDS = {
-        "DEFINE", "ENDDEF",
+        "DEFINE", "ENDDEF", "EQU",
         "DC", "CFG_CLK", "CFG_PINS", "CFG_PINMUX", "CFG_RESERVED",
         "CONST","CONST_SEG", "DATA","DATA_SEG" "WAIT","WAIT_SEG",
         "DONE", "GOTO", "JMP_AL", "LOOP", "JMP_CNT", "GPIO_WR",
+    }
+    RESERVED_SETTING_WORDS = {
+        "IN", "OUT", "HIZ", "IO", "PP", "OD", "RSVD", "INT", "FRAC",
+        "P0", "P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8",
+        "RX", "TX", "TXRX", "JTAG", 
+        "CLK", "CS", "MODE", "LANES", "PIN_SEL", "TICKS",
+        "TIMEOUT", "OE", "POL", "PIN", "NOTIFY", "RST_RX", "RST_TX"
+        "ON", "OFF", "HIGH", "LOW", "LSB", "MSB",
+        "TRUE", "FALSE", 
+        "GPIO0", "GPIO1","GPIO2", "GPIO3","GPIO4", "GPIO5","GPIO6", "GPIO7"
     }
 
     def __init__(self, show=False):
@@ -48,6 +58,7 @@ class OKPE2Assembler:
 #        self.macros: Dict[str, Tuple[List[Tuple[int, str, str]], int ]]  = {}
         self.macros: Dict[str, MacroInfo] = {}
         self.labels: Dict[str, int] = {}
+        self.equs: Dict[str, int | str | None] = {}
         self.statements: List[Tuple[int, str, str]] = []  # (line_num, clean_stmt, orig_line)
         self.words: List[Tuple[int, str, str]] = []       # (word_val, comment, orig_line)
         self.cfg_pins_val: Optional[int] = None  # Store the CFG_PINS value for reference
@@ -58,57 +69,76 @@ class OKPE2Assembler:
     # -------------------------------------------------------------------------
     # Helpers
     # -------------------------------------------------------------------------
-    @staticmethod
-    def parse_int(val_str: str, line_num: int, src: str,
+    def parse_int(self, val_str: str, line_num: int, src: str,
                   min_val: Optional[int] = None, max_val: Optional[int] = None) -> int:
+
+        val_str = val_str.upper()
+
+        # Look up symbol
+        if val_str in self.equs:
+            val_str = self.equs[val_str]
+
         try:
             val = int(val_str, 0)
         except ValueError:
-            raise AsmError(line_num, f"Invalid integer '{val_str}'", src)
+            raise AsmError(line_num, f"Invalid integer '{val_str}' (undefined ?)", src)
         if min_val is not None and val < min_val:
             raise AsmError(line_num, f"Value {val} is below minimum {min_val}", src)
         if max_val is not None and val > max_val:
             raise AsmError(line_num, f"Value {val} exceeds maximum {max_val}", src)
         return val
 
-    @staticmethod
-    def parse_bit(val_str: str, line_num: int, src: str) -> int:
+    def parse_bit(self, val_str: str, line_num: int, src: str) -> int:
         v = val_str.upper()
-        if v in ("1", "ON"):
-            return 1
-        if v in ("0", "OFF"):
-            return 0
-        raise AsmError(line_num, f"Expected 0/1 or OFF/ON, got '{val_str}'", src)
+        # Look up symbol
+        if v in self.equs:
+            v = self.equs[v]
 
-    @staticmethod
-    def parse_bool_or_bit(val_str: str, line_num: int, src: str) -> int:
-        v = val_str.upper()
-        if v in ("1", "ON", "HIGH", "TRUE", "EN", "OUT", "MSB"):
+        if v==1 or v in ("1", "ON", "HIGH", "TRUE"):
             return 1
-        if v in ("0", "OFF", "LOW", "FALSE", "DIS", "IN", "HIZ", "LSB"):
+        if v==0 or v in ("0", "OFF", "LOW", "FALSE"):
+            return 0
+        raise AsmError(line_num, f"Expected 0/1,OFF/ON,LOW/HIGH,FALSE/TRUE  got '{val_str}'", src)
+
+
+    def parse_dir(self, val_str: str, line_num: int, src: str) -> int:
+        v = val_str.upper()
+        # Look up symbol
+        if v in self.equs:
+            v = self.equs[v]
+
+        if v==1 or v in ("1", "MSB"):
+            return 1
+        if v==0 or v in ("0", "LSB"):
             return 0
         raise AsmError(line_num, f"Invalid boolean/bit flag '{val_str}'", src)
 
-    @staticmethod
-    def parse_pin(val_str: str, line_num: int, src: str) -> int:
+    def parse_pin(self, val_str: str, line_num: int, src: str) -> int:
         v = val_str.upper()
+        # Look up symbol
+        if v in self.equs:
+            v = self.equs[v]
+
         if v.startswith("GPIO"):
             v = v[4:]
-        return OKPE2Assembler.parse_int(v, line_num, src, 0, 7)
+        return self.parse_int(v, line_num, src, 0, 7)
 
-    @staticmethod
-    def parse_kv_args(tokens: List[str], line_num: int, src: str) -> Dict[str, str]:
+    def parse_kv_args(self, tokens: List[str], line_num: int, src: str) -> Dict[str, str]:
         """Parses KEY=VALUE tokens into a dictionary for preamble helpers."""
         kv = {}
         for tok in tokens:
             if "=" not in tok:
                 raise AsmError(line_num, f"Expected KEY=VALUE argument, got '{tok}'", src)
             k, v = tok.split("=", 1)
-            kv[k.upper()] = v.upper()
+            v = v.upper()
+            # Look up symbol
+            if v in self.equs:
+                v = self.equs[v]
+
+            kv[k.upper()] = v
         return kv
 
-    @staticmethod
-    def parse_kv(tokens: List[str], required_keys: set, allowed_keys: set,
+    def parse_kv(self, tokens: List[str], required_keys: set, allowed_keys: set,
                  line_num: int, src: str) -> Dict[str, str]:
         kv = {}
         for tok in tokens:
@@ -118,7 +148,11 @@ class OKPE2Assembler:
             k = k.upper()
             if k not in allowed_keys:
                 raise AsmError(line_num, f"Unknown parameter '{k}' (allowed: {sorted(allowed_keys)})", src)
-            kv[k] = v.upper()
+            v = v.upper()
+            # Look up symbol
+            if v in self.equs:
+                v = self.equs[v]
+            kv[k] = v
 
         missing = required_keys - set(kv.keys())
         if missing:
@@ -126,7 +160,7 @@ class OKPE2Assembler:
         return kv
 
     # -------------------------------------------------------------------------
-    # Pass 1: Parse DEFINE..ENDDEF macros, expand macros, and collect labels
+    # Pass 1: Parse DEFINE..ENDDEF macros, expand macros, and collect labels and equs
     # -------------------------------------------------------------------------
     def _expand_statement_or_macro(self, line_num: int, stmt: str, orig_line: str) -> List[Tuple[int, str, str]]:
         """Recursively expands a statement if its first token is a defined macro."""
@@ -177,6 +211,19 @@ class OKPE2Assembler:
 
         return [(line_num, stmt, orig_line)]
 
+    def handle_equ(self, line_num: int, stmt: str, raw_line: str) -> Tuple[bool, str | None, int | str | None]:
+        line = re.split(r";|//|#", stmt, maxsplit=1)[0].strip()
+        if not line:
+            return False
+
+        tokens = [t.strip() for t in re.split(r"[\s,]+", stmt) if t.strip()]
+
+        if len(tokens) == 3: # check for EQU
+            equ_kw = tokens[1].upper()
+            if equ_kw == "EQU":
+                return (True, tokens[0].upper(), tokens[2])
+        return (False, None, None)
+
     def handle_label(self, line_num: int, line: str, raw_line: str, pc: int):
         if ":" in line.split()[0]:
             label_tok = line.split()[0]
@@ -196,6 +243,7 @@ class OKPE2Assembler:
     def pass1_collect_labels(self, source_text: str):
         self.macros.clear()
         self.labels.clear()
+        self.equs.clear()
         self.statements.clear()
         pc = 0
 
@@ -243,11 +291,20 @@ class OKPE2Assembler:
                 macro_body.statements.append((line_num, line, raw_line))
                 continue
 
-            # Normal code stream: Extract leading label if present (e.g., "loop:")
+            # Label
             line = self.handle_label(line_num, line, raw_line, pc)
-
             if not line:
                 continue
+
+            # EQU
+            (is_equ_stmt, sym, val) = self.handle_equ(line_num, line, raw_line)
+            if is_equ_stmt:
+                if sym in self.RESERVED_SETTING_WORDS:
+                    raise AsmError(line_num, f"{sym} is a reserved word", raw_line)
+                if sym in self.equs:
+                    raise AsmError(line_num, f"{sym} EQU already defined: {sym} EQU {self.equs[sym]}", raw_line)
+                self.equs[sym] = val 
+
 
             # Expand statement (if it is a macro invocation, substitute its statements verbatim)
             expanded_stmts = self._expand_statement_or_macro(line_num, line, raw_line)
@@ -259,9 +316,16 @@ class OKPE2Assembler:
                     continue
                 if pc >= self.MAX_WORDS:
                     raise AsmError(exp_line_num, f"Program exceeds {self.MAX_WORDS} words (0x00..0x1F)", exp_orig)
-                self.statements.append((exp_line_num, exp_stmt, exp_orig))
+                if is_equ_stmt:
+                    if self.show:
+                        print (f"{exp_line_num:#4d}:       {exp_stmt}")
+                    # Do not advance pc, do not add to statements to encode
+                    continue
+
                 if self.show:
                     print (f"{exp_line_num:#4d}:{pc:#04x} {exp_stmt}")
+                    
+                self.statements.append((exp_line_num, exp_stmt, exp_orig))
                 pc += 1
 
         if in_macro is not None:
@@ -281,10 +345,17 @@ class OKPE2Assembler:
     # -------------------------------------------------------------------------
     # Pass 2: Encode 16-bit words
     # -------------------------------------------------------------------------
-    def encode_statement(self, line_num: int, stmt: str, orig_line: str) -> Tuple[int, str]:
+    def encode_statement(self, line_num: int, stmt: str, orig_line: str) -> Tuple[int | None, str]:
         tokens = [t.strip() for t in re.split(r"[\s,]+", stmt) if t.strip()]
         mnemonic = tokens[0].upper()
         args = tokens[1:]
+
+        # For EQU, nothing is emitted
+        if len(tokens) == 3:
+            if tokens[1].upper() == "EQU":
+                sym = tokens[0] 
+                return None,f"{sym} EQU {self.equs[sym]}"
+            
 
         # DC <16-bit constant>
         if mnemonic == "DC":
@@ -330,9 +401,9 @@ class OKPE2Assembler:
             cs_n = self.parse_pin(kv.get("CS", kv.get("CS_N", "1")), line_num, orig_line)
             sclk = self.parse_pin(kv.get("SCLK", kv.get("SCK", "0")), line_num, orig_line)
             data0 = self.parse_pin(kv.get("DATA0", "2"), line_num, orig_line)
-            cpol = self.parse_bool_or_bit(kv.get("CPOL", "0"), line_num, orig_line)
-            cpha = self.parse_bool_or_bit(kv.get("CPHA", "0"), line_num, orig_line)
-            dir_bit = self.parse_bool_or_bit(kv.get("DIR", "MSB"), line_num, orig_line)
+            cpol = self.parse_bit(kv.get("CPOL", "0"), line_num, orig_line)
+            cpha = self.parse_bit(kv.get("CPHA", "0"), line_num, orig_line)
+            dir_bit = self.parse_dir(kv.get("DIR", "MSB"), line_num, orig_line)
             if cs_n == sclk:
                 raise AsmError(line_num, f"CFG_PINMUX conflict: CS_N and SCLK both mapped to GPIO{cs_n}", orig_line)
             word = ((cs_n & 0x7) << 10) | ((sclk & 0x7) << 7) | (cpol << 5) | (cpha << 4) | ((data0 & 0x7) << 1) | dir_bit
@@ -515,8 +586,9 @@ class OKPE2Assembler:
 
         for line_num, stmt, orig_line in self.statements:
             word, comment = self.encode_statement(line_num, stmt, orig_line)
-            self.words.append((word, comment, orig_line.strip()))
-            binary_words.append(word)
+            if word is not None:
+                self.words.append((word, comment, orig_line.strip()))
+                binary_words.append(word)
 
         return binary_words
 
@@ -541,16 +613,16 @@ class OKPE2Assembler:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="OKPE2 Segment Descriptor Assembler")
+    parser = argparse.ArgumentParser(description="OKPE Segment Descriptor Assembler")
     parser.add_argument("input", help="Input .okpe assembly source file")
-    parser.add_argument("-o", "--output", help="Output .hex file (default: stdout)")
+    parser.add_argument("-o", "--output", help="Output to OUTPUT file (default: stdout)")
     parser.add_argument("--no-comments", action="store_true", help="Emit pure hex words without // comments")
     args = parser.parse_args()
 
     try:
         with open(args.input, "r", encoding="utf-8") as f:
             src = f.read()
-        asm = OKPE2Assembler()
+        asm = OKPEAssembler()
         asm.assemble(src)
         hex_out = asm.format_hex_output(include_comments=not args.no_comments)
 

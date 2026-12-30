@@ -4,7 +4,7 @@ import pytest
 
 sys.path.append("../..")
 
-from okpe_asm import OKPE2Assembler
+from okpe_asm import OKPEAssembler
 from okpe_dasm import OKPEDisassembler
 
 @pytest.mark.parametrize( "clk", [1,0,"ON","OFF"] )
@@ -35,7 +35,7 @@ start_frame:
     DONE
     """
 
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     dasm = OKPEDisassembler()
     ram_image1 = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image1)
@@ -72,7 +72,7 @@ start_frame:
     DONE
     """
 
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     return_val = 0
     try: 
         ram_image1 = asm.assemble(prog)

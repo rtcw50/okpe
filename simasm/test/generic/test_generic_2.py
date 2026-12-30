@@ -9,8 +9,8 @@ sys.path.append("..")
 sys.path.append("../..")
 sys.path.append("../../../test")
 
-from okpe_asm import OKPE2Assembler
-from okpe_sim import OKPE2Simulator
+from okpe_asm import OKPEAssembler
+from okpe_sim import OKPESimulator
 from test_framework import PythonSimBus, PinBus
 from generic_peripheral_model import GenericPeripheralModel
 from generic_serial_model import GenericSerialModel
@@ -32,9 +32,9 @@ def reverse_8bits(value: int) -> int:
     return reversed_value
 
 def asm_and_load(prog: str):
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
-    pe = OKPE2Simulator()
+    pe = OKPESimulator()
     pe.load_int_list(ram_image)
     return pe,asm
 

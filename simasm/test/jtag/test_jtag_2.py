@@ -6,15 +6,15 @@ import inspect
 sys.path.append("../..")
 sys.path.append("../../../test")
 
-from okpe_asm import OKPE2Assembler
-from okpe_sim import OKPE2Simulator
+from okpe_asm import OKPEAssembler
+from okpe_sim import OKPESimulator
 from test_framework import PythonSimBus, PinBus
 from jtag_full_model import JTAGFullModel
 
 def asm_and_load(prog: str):
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
-    pe = OKPE2Simulator()
+    pe = OKPESimulator()
     pe.load_int_list(ram_image)
     return pe,asm
 

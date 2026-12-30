@@ -2,8 +2,8 @@ import sys
  
 sys.path.append("..")
 from rtl_helpers import *
-from okpe_sim import OKPE2Simulator
-from okpe_asm import OKPE2Assembler
+from okpe_sim import OKPESimulator
+from okpe_asm import OKPEAssembler
 from test_framework import CocotbBus
 
 # -----------------------------------------------------------------------------
@@ -33,7 +33,7 @@ async def test_bridge_ram_read_write_and_spi_loopback(dut):
     tx_data = [0xA5, 0x3C]
 
     # 1. Run Golden Python Simulator
-    sim = OKPE2Simulator()
+    sim = OKPESimulator()
     sim.load_int_list(prog)
     sim.host_write_tx_bytes(tx_data)
     sim.trigger_go(reconfig=True)
@@ -74,7 +74,7 @@ async def test_jtag_auto_exit_and_loop(dut):
     prog = [0x0200, 0x0115, 0x0404, 0x0000, 0x5C87, 0xC800]
     tx_data = [0x96]
 
-    sim = OKPE2Simulator()
+    sim = OKPESimulator()
     sim.set_external_pullup([3], True)
     sim.load_int_list(prog)
     sim.host_write_tx_bytes(tx_data)

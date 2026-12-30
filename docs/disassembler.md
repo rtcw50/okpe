@@ -1,9 +1,9 @@
 
-# OKPE2 Disassembler Reference Manual (`okpe_dasm.py`)
+# OKPE Disassembler Reference Manual (`okpe_dasm.py`)
 
 ## 1. Overview
 
-`okpe_dasm.py` is a disassembler for the **OKPE2** Segment Descriptor Protocol Engine assembler output files. It disassembles OKPE .hex files into OKPE source text which can be reassembled if desired. 
+`okpe_dasm.py` is a disassembler for the **OKPE** Segment Descriptor Protocol Engine assembler output files. It disassembles OKPE .hex files into OKPE source text which can be reassembled if desired. 
 
 When invoked without arguments, okpe_dasm.py prints:
 ```
@@ -33,14 +33,14 @@ python3 okpe_dasm.py program.hex -o program.okpe -addr 0x6 -count 2
 ### API Usage
 The assembler may be called from a python program.
 ```
-from okpe_asm import OKPE2Assembler
+from okpe_asm import OKPEAssembler
 from okpe_asm import OKPEDisassembler
 
 run(clk,cs,oe,val,ticks):
     prog = f"""
     CONST_SEG CLK={clk} CS={cs} OE={oe} VAL={val} TICKS={ticks}
     """
-    asm = OKPE2Assembler() 
+    asm = OKPEAssembler() 
     dasm = OKPEDisassembler
     ram_image = asm.assemble(prog)
     dasm_src = dasm.disassemble(ram_image)

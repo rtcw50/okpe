@@ -1,4 +1,4 @@
-# OKPE2 Architecture
+# OKPE Architecture
 ### Designed with input from Gemini 3.8 Flash and Gemini 4 Argon
 
 # Introduction
@@ -238,7 +238,7 @@ Descriptor fetch and TX_SR/RX_SR transfers use independent memory ports driven b
 
 ### Unified Memory Map (128 Bytes)
 
-OKPE2 presents a simple 128-byte byte-addressable memory map to the Host CPU, divided into three regions:
+OKPE presents a simple 128-byte byte-addressable memory map to the Host CPU, divided into three regions:
 
 | Byte Address | Size | Name | Description |
 | :--- | :--- | :--- | :--- |
@@ -250,7 +250,7 @@ Because `TX_BUF` and `RX_BUF` are memory-mapped, the Host CPU can write or read 
 
 ### Hardware Data Path & Holding Registers
 
-To guarantee continuous, gapless bit streaming across segment and byte boundaries without stalling the serial clock (`SCLK`), OKPE2 uses a two-stage pipeline:
+To guarantee continuous, gapless bit streaming across segment and byte boundaries without stalling the serial clock (`SCLK`), OKPE uses a two-stage pipeline:
 
 1. **Descriptor Prefetch Pipeline:**
    * While the current segment executes in the `RUN` state, the sequencer prefetches the next 16-bit descriptor into a shadow buffer on the final cycle of the final tick.
@@ -266,16 +266,16 @@ To guarantee continuous, gapless bit streaming across segment and byte boundarie
 
 `TX_PTR` and `RX_PTR` are 5-bit binary counters (`0..31`) that automatically wrap around from `31` (`0x1F`) to `0` (`0x00`) when incremented, unless explicitly reset by a `CTRL_SEG` (`RST_TX` / `RST_RX`).
 
-To support gapless transfers larger than 32 bytes (e.g., 64-byte QSPI flash bursts or long display frames), OKPE2 exposes **Half-Buffer Watermark** signals derived directly from the MSB (Bit 4) of `TX_PTR` and `RX_PTR`:
+To support gapless transfers larger than 32 bytes (e.g., 64-byte QSPI flash bursts or long display frames), OKPE exposes **Half-Buffer Watermark** signals derived directly from the MSB (Bit 4) of `TX_PTR` and `RX_PTR`:
 
 * **Lower Half (`PTR[4] == 0`):** Engine is accessing bytes `0..15`. The Upper Half (`16..31`) is free for the Host to refill or read.
 * **Upper Half (`PTR[4] == 1`):** Engine is accessing bytes `16..31`. The Lower Half (`0..15`) is free for the Host to refill or read.
 
-Whenever `TX_PTR[4]` or `RX_PTR[4]` toggles (crossing the 16-byte boundary at index 16 or wrapping at index 0), OKPE2 pulses a status strobe (`tx_half_strobe` / `rx_half_strobe`), giving the Host 16 full bytes of serial transmission time to service the inactive half of the buffer before the pointer wraps around.
+Whenever `TX_PTR[4]` or `RX_PTR[4]` toggles (crossing the 16-byte boundary at index 16 or wrapping at index 0), OKPE pulses a status strobe (`tx_half_strobe` / `rx_half_strobe`), giving the Host 16 full bytes of serial transmission time to service the inactive half of the buffer before the pointer wraps around.
 
 ### Host Control & Status Signals
 
-At the hardware module boundary, the Host interacts with OKPE2 via the following control and status signals:
+At the hardware module boundary, the Host interacts with OKPE via the following control and status signals:
 
 | Signal | Direction | Description |
 | :--- | :--- | :--- |

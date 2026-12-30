@@ -15,8 +15,8 @@ for sub in ["simasm", "simasm/test", "simasm/test/generic", "simasm/test/spi", "
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from okpe_sim import OKPE2Simulator
-from okpe_asm import OKPE2Assembler
+from okpe_sim import OKPESimulator
+from okpe_asm import OKPEAssembler
 from test_framework import CocotbBus
 
 # A proxy controller mimicing a controller MCU
@@ -83,7 +83,7 @@ class Controller:
 class TTHostBridgeDriver:
     """
     Drives tt_um_okpe2 via the 8-bit ui_in / uo_out Tiny Tapeout Host Bridge.
-    Exposes the same high-level API as OKPE2Simulator so tests can run unchanged.
+    Exposes the same high-level API as OKPESimulator so tests can run unchanged.
     """
 
     def __init__(self, dut):

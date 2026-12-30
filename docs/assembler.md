@@ -1,9 +1,9 @@
 
-# OKPE2 Assembler Reference Manual (`okpe_asm.py`)
+# OKPE Assembler Reference Manual (`okpe_asm.py`)
 
 ## 1. Overview
 
-`okpe_asm.py` is a two-pass assembler for the **OKPE2** Segment Descriptor Protocol Engine. It translates human-readable `.okpe` assembly files into 16-bit hexadecimal memory images (`.hex`) that can be loaded directly into the OKPE2 Python simulator (`okpe_sim.py`) or synthesized hardware RAM via Verilog's `$readmemh()`.
+`okpe_asm.py` is a two-pass assembler for the **OKPE** Segment Descriptor Protocol Engine. It translates human-readable `.okpe` assembly files into 16-bit hexadecimal memory images (`.hex` suffix is the convention) that can be loaded directly into the OKPE Python simulator (`okpe_sim.py`) or synthesized hardware RAM via Verilog's `$readmemh()`.
 
 ### Command-Line Usage
 
@@ -21,17 +21,17 @@ python3 okpe_asm.py program.okpe -o program.hex --no-comments
 ### API Usage
 The assembler may be called from a python program.
 ```
-from okpe_asm import OKPE2Assembler
+from okpe_asm import OKPEAssembler
 
 run(clk,cs,oe,val,ticks):
     prog = f"""
     CONST_SEG CLK={clk} CS={cs} OE={oe} VAL={val} TICKS={ticks}
     """
-    asm = OKPE2Assembler(show=True) ; show statements as they are assembled
+    asm = OKPEAssembler(show=True) ; show statements as they are assembled
     ram_image = asm.assemble(prog)
 ```
 
-**Note** OKPE2Assembler may be instantiated with show=True to print
+**Note** OKPEAssembler may be instantiated with show=True to print
 statements to stdout as they are assembled. Sometimes useful for 
 debugging. Default is show=False.
 
@@ -46,14 +46,14 @@ debugging. Default is show=False.
 * **Delimiters:** Arguments and `KEY=VALUE` pairs may be separated by spaces, commas, or both.
   * Example: `CONST CS=0, CLK=1, OE=1, VAL=1, TICKS=8` and `CONST CS=0 CLK=1 OE=1 VAL=1 TICKS=8` are both valid.
 * **Number Formats:** Integer values support decimal (`10`), hexadecimal (`0x0A`), and binary (`0b1010`) notation.
-* **Boolean / Bit Values:** Binary parameters (`CS`, `CLK`, `OE`, `POL`, `VAL` in `GPIO_WR`) accept `0` / `OFF` or `1` / `ON`.
-* **Program Size Limit:** The OKPE2 descriptor memory holds a maximum of **32 words** (`Word 0x00` to `Word 0x1F`):
+* **Boolean / Bit Values:** Binary parameters (`CS`, `CLK`, `OE`, `CPOL`, `CPHA`, `POL`, `VAL` in `GPIO_WR`) accept `0` / `OFF` or `1` / `ON` or `HIGH` / `LOW` or `TRUE` / `FALSE`. These is referred to as a \<bit-value\>.
+* **Program Size Limit:** The OKPE descriptor memory holds a maximum of **32 words** (`Word 0x00` to `Word 0x1F`):
   * **Words `0x00 .. 0x03`:** 4-Word Boot Configuration Preamble.
   * **Words `0x04 .. 0x1F`:** Up to 28 executable Segment Descriptors.
 
 ---
 
-## 3. Labels and User-Defined Macros
+## 3. Labels, Equates, User-Defined Macros
 
 ### 3.1 Labels
 A label marks a word address (`0..31`) in the descriptor memory so it can be targeted by `GOTO` (`JMP_AL`) or `LOOP` (`JMP_CNT`).
@@ -69,7 +69,66 @@ byte_loop: DATA CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=8
     LOOP 4, byte_loop
 ```
 
-### 3.2 User-Defined Macros (`DEFINE` ... `ENDDEF`)
+### 3.2 Equates
+
+Equates take the form of:
+```
+<symbol> EQU <value>
+```
+and are used to provide symbolic representations of constant values. They may
+also be used as aliases for keywords.
+
+In general, by convention only, equates should be prepended with _ to identify them
+easily on the OKPE segment code.
+
+   * Equates are _not_ recursively expanded. Only one level of substitution is performed.
+   * Equate symbols can be any alphanumeric sequence of characters.
+   * Equate symbols cannot be keywords.
+   * Equates are not emitted to the instruction stream.
+   * Equates do not appear in diassembled code
+   * Equate substitution does occur in macros
+   * Equates cannot be used as labels
+
+Example: 
+
+```
+DIVIDER EQU 2
+_FRAC_DIVIDER EQU 0
+_DATA_VAL EQU 0b0001
+_TICKS EQU 16
+; Error GPIO2 is a keywords
+;GPIO2 EQU 2
+
+_MAXTIME EQU 100
+_WAITPIN EQU 3
+_TMS EQU GPIO2
+_MOSTSIG EQU MSB
+_NLANES EQU 1
+_RECEIVE EQU RX
+_CNT EQU 10
+DEFINE SPI_BOOT_CONFIG
+    CFG_CLK      INT=_DIVIDER FRAC=_FRAC_DIVIDER
+    CFG_PINS     P0=OUT P1=OUT P2=OUT P3=HIZ
+    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=_TMS CPOL=0 CPHA=0 DIR=_MOSTSIG
+    CFG_RESERVED 0x0000
+ENDDEF
+
+; Program starts here (Word 0x00)
+SPI_BOOT_CONFIG
+
+start_frame:
+    CONST_SEG CLK=ON CS=OFF OE=ON VAL=_DATA_VAL TICKS=_TICKS
+    DATA CLK=ON CS=LOW MODE=_RECEIVE LANES=_NLANES PIN_SEL=0 TICKS=8
+    WAIT CS=HIGH CLK=ON OE=TRUE POL=HIGH PIN=_WAITPIN TIMEOUT=_MAXTIME
+    GPIO_WR
+    LOOP _CNT, start_frame NOTIFY
+    DONE
+```
+
+
+
+
+### 3.3 User-Defined Macros (`DEFINE` ... `ENDDEF`)
 You can group any sequence of assembler statements into a reusable parameterless macro using `DEFINE <macro_name>` and `ENDDEF`.
 * When `<macro_name>` is used as a statement in the program, the assembler substitutes the body of the macro verbatim before computing label addresses.
 * Macros may invoke previously defined macros (nested expansion), but recursive macro invocations are prohibited.
@@ -111,7 +170,7 @@ start:
     DATA CS=0 CLK=1 MODE=TX LANES=1 PIN_SEL=0 TICKS=80
     DONE NOTIFY RST_TX RST_RX
 ```
-### 3.3 DC Directive (Define Constant)
+### 3.4 DC Directive (Define Constant)
 
 An arbitrary word can be emitted into the configuration or instruction
 stream with the DC directive.
@@ -123,7 +182,7 @@ stream with the DC directive.
 
 ## 4. Boot Preamble Configuration Directives (Words `0x00 .. 0x03`)
 
-When OKPE2 boots (or reconfigures), the hardware automatically loads the first 4 words of RAM (`0x00..0x03`) into its configuration registers before starting descriptor execution at Word `0x04`. You can define these 4 words using the dedicated configuration directives below or raw `DC` statements.
+When OKPE boots (or reconfigures), the hardware automatically loads the first 4 words of RAM (`0x00..0x03`) into its configuration registers before starting descriptor execution at Word `0x04`. You can define these 4 words using the dedicated configuration directives below or raw `DC` statements.
 
 ### 4.1 `CFG_CLK` (Word `0x00` — Baud Clock Divider)
 Configures the 8-bit integer and 8-bit fractional clock divider.
@@ -138,6 +197,9 @@ CFG_CLK INT=<2..255> FRAC=<0..255>
 **Example:**
 ```text
 CFG_CLK INT=173 FRAC=156   ; Divide 20 MHz by 173.61 -> 115,200 Hz
+```
+```
+CFG_CLK ;defaults in INT=2 FRAC=0
 ```
 
 ---
@@ -172,7 +234,8 @@ Routes `CS_N`, `SCLK`, and the `DATA[3:0]` bus to physical GPIO pins, and config
 
 **Syntax:**
 ```text
-CFG_PINMUX CS=<pin> SCLK=<pin> DATA0=<pin> [CPOL=<0|1>] [CPHA=<0|1>] [DIR=<MSB|LSB>]
+;<bit-value> == 1|0|HIGH|LOW|TRUE|FALSE
+CFG_PINMUX CS=<pin> SCLK=<pin> DATA0=<pin> [CPOL=<bit-value>] [CPHA=<bit-value>] [DIR=<1|0|MSB|LSB>]
 ```
 * **`CS`** (or **`CS_N`**): Physical pin (`0..7` or `GPIO0..GPIO7`) for Chip Select (`[12:10]`).
 * **`SCLK`** (or **`SCK`**): Physical pin (`0..7` or `GPIO0..GPIO7`) for Serial Clock (`[9:7]`). Must not collide with `CS`.
@@ -204,7 +267,8 @@ Drives a static 4-bit pattern onto `DATA[3:0]` (or tri-states `DATA[3:0]`) for `
 
 **Syntax:**
 ```text
-CONST CS=<0|1> CLK=<0|1|ON|OFF> OE=<0|1|ON|OFF> VAL=<0..15> TICKS=<1..128>
+;<bit-value> == 1|0|HIGH|LOW|TRUE|FALSE
+CONST CS=<bit-value> CLK=<bit-value> OE=<bit-value> VAL=<0..15> TICKS=<1..128>
 ```
 *(All 5 parameters are required.)*
 
@@ -235,7 +299,8 @@ Activates the autonomous 8-bit Byte-Stream SerDes for `TICKS` clock cycles, shif
 
 **Syntax:**
 ```text
-DATA CS=<0|1> CLK=<0|1|ON|OFF> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> PIN_SEL=<0|1> TICKS=<1..128>
+;<bit-value> == 1|0|HIGH|LOW|TRUE|FALSE
+DATA CS=<bit-value> CLK=<bit-value> MODE=<RX|TX|TXRX|JTAG> LANES=<1|2|4> PIN_SEL=<0|1> TICKS=<1..128>
 ```
 *(All 6 parameters are required.)*
 
@@ -271,7 +336,8 @@ Stalls descriptor execution until a specified physical GPIO pin reaches the targ
 
 **Syntax:**
 ```text
-WAIT CS=<0|1> CLK=<0|1|ON|OFF> OE=<0|1|ON|OFF> POL=<0|1> PIN=<0..7|GPIO0..7> TIMEOUT=<0..127>
+;<bit-value> == 1|0|HIGH|LOW|TRUE|FALSE
+WAIT CS=<bit-value> CLK=<bit-value> OE=<bit-value> POL=<bit-value> PIN=<0..7|GPIO0..7> TIMEOUT=<0..127>
 ```
 *(All 6 parameters are required.)*
 
@@ -361,7 +427,8 @@ Directly sets the output enable (`OE`) and output value (`VAL`) of any physical 
 
 **Syntax:**
 ```text
-GPIO_WR PIN=<0..7|GPIO0..7> VAL=<0|1> OE=<0|1> TICKS=<0..127>
+;<bit-value> == 1|0|HIGH|LOW|TRUE|FALSE
+GPIO_WR PIN=<0..7|GPIO0..7> VAL=<bit-value> OE=<bit-value> TICKS=<0..127>
 ```
 *(All 4 parameters are required.)*
 
@@ -391,10 +458,13 @@ GPIO_WR PIN=GPIO6 VAL=0 OE=1 TICKS=1
 ;   4. Read 32 Bytes (256 bits) on DATA[3:0] (4 lanes, 64 ticks)
 ; =============================================================================
 
+_SPI_CLK EQU GPIO0
+_SPI_CS EQU GPIO1
+_SPI_DATA0 EQU GPIO2
 DEFINE QSPI_CONFIG
     CFG_CLK      INT=2 FRAC=0
     CFG_PINS     P0=OUT P1=OUT P2=OUT P3=OUT P4=OUT P5=OUT DEFAULT=IN
-    CFG_PINMUX   SCLK=GPIO0 CS=GPIO1 DATA0=GPIO2 CPOL=0 CPHA=0 DIR=MSB
+    CFG_PINMUX   SCLK=_SPI_CLK CS=_SPI_CS DATA0=_SPI_DATA2 CPOL=0 CPHA=0 DIR=MSB
     CFG_RESERVED 0x0000
 ENDDEF
 

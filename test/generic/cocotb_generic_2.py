@@ -8,7 +8,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import Event, FallingEdge, NullTrigger
 from rtl_helpers import *
-from okpe_asm import OKPE2Assembler
+from okpe_asm import OKPEAssembler
 from test_framework import CocotbBus
 from generic_serial_multilane_model import GenericSerialMultiLaneModel
 
@@ -20,7 +20,7 @@ async def asm_and_load(dut, prog: str):
     host = TTHostBridgeDriver(dut)
     await host.reset()
 
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
     await host.load_int_list(ram_image)
     return host, asm

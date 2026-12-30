@@ -12,8 +12,8 @@ sys.path.insert(0, os.path.join(ROOT_DIR, "simasm"))
 sys.path.insert(0, os.path.join(ROOT_DIR, "test"))
 sys.path.insert(0, os.path.join(ROOT_DIR, "test/generic"))
  
-from okpe_sim import OKPE2Simulator
-from okpe_asm import OKPE2Assembler
+from okpe_sim import OKPESimulator
+from okpe_asm import OKPEAssembler
 from test_framework import CocotbBus
 from generic_peripheral_model import GenericPeripheralModel
 
@@ -21,7 +21,7 @@ from generic_peripheral_model import GenericPeripheralModel
 class TTHostBridgeDriver:
     """
     Drives tt_um_okpe2 via the 8-bit ui_in / uo_out Tiny Tapeout Host Bridge.
-    Exposes the same high-level API as OKPE2Simulator so tests can run unchanged.
+    Exposes the same high-level API as OKPESimulator so tests can run unchanged.
     """
 
     def __init__(self, dut):
@@ -160,7 +160,7 @@ async def test_bridge_ram_read_write_and_spi_loopback(dut):
     tx_data = [0xA5, 0x3C]
 
     # 1. Run Golden Python Simulator
-    sim = OKPE2Simulator()
+    sim = OKPESimulator()
     sim.load_int_list(prog)
     sim.host_write_tx_bytes(tx_data)
     sim.trigger_go(reconfig=True)
@@ -201,7 +201,7 @@ async def test_jtag_auto_exit_and_loop(dut):
     prog = [0x0200, 0x0115, 0x0404, 0x0000, 0x5C87, 0xC800]
     tx_data = [0x96]
 
-    sim = OKPE2Simulator()
+    sim = OKPESimulator()
     sim.set_external_pullup([3], True)
     sim.load_int_list(prog)
     sim.host_write_tx_bytes(tx_data)
@@ -252,7 +252,7 @@ start_frame:
     await host.reset()
 
     # Assemble and load
-    asm = OKPE2Assembler()
+    asm = OKPEAssembler()
     ram_image = asm.assemble(prog)
 
     bus = CocotbBus(dut, host)
