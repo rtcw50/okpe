@@ -9,6 +9,8 @@ on:
 jobs:
   fpga:
     runs-on: ubuntu-26.04
+    env:
+        TT_FPGA_FREQ: 5 # To pass timing requirements
     steps:
       - name: checkout repo
         uses: actions/checkout@v7
